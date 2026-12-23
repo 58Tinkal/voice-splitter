@@ -48,6 +48,9 @@ externally), and keep a correction/audit history.
 - Groups are strictly isolated: only the owner or a joined member can read a
   group, read its audit history, add bills, or edit/delete bills. Non-members
   receive `403`, even if they know the group UUID.
+- Any group member can add, change, or clear another member's UPI ID
+  (`PATCH /api/groups/{id}/members/{member_id}`), so settlement UPI links stay
+  correct. Each change is recorded in the audit history.
 - A group invite link uses `/?group=<group-id>`. Any authenticated user with
   that link can idempotently join through `POST /api/groups/{id}/join`.
   Invite links opened before signing in are remembered through signup/login,
@@ -170,6 +173,7 @@ voice-splitter/
 | `GET` | `/api/groups` | Groups owned by or joined by the current user |
 | `POST` | `/api/groups` | Create a group and its members |
 | `POST` | `/api/groups/{group_id}/join` | Idempotently join via invite link |
+| `PATCH` | `/api/groups/{group_id}/members/{member_id}` | Add/edit/clear a member's UPI ID |
 | `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, payments, expenses |
 | `GET` | `/api/groups/{group_id}/audit` | Expense/audit history |
 | `POST` | `/api/voice-expense` | Transcribe/extract/split/persist a bill |

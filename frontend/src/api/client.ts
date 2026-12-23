@@ -6,6 +6,7 @@ import type {
   GroupOut,
   GroupState,
   MemberSuggestion,
+  MemberUpdatePayload,
   PaymentCreatePayload,
   SignupPayload,
   User,
@@ -180,6 +181,22 @@ export const api = {
   async getGroup(groupId: string): Promise<GroupState> {
     const { data } = await requestJson<GroupState>(
       `/api/groups/${encodeURIComponent(groupId)}`,
+    );
+    return data;
+  },
+
+  async updateMember(
+    groupId: string,
+    memberId: string,
+    payload: MemberUpdatePayload,
+  ): Promise<GroupState> {
+    const { data } = await requestJson<GroupState>(
+      `/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
     );
     return data;
   },

@@ -25,6 +25,7 @@ interface BalancesPanelProps {
   onRefresh: () => void;
   onMarkPaid: (settlement: Settlement) => void;
   onUndoPayment: (payment: SettlementPayment) => Promise<void>;
+  onEditUpi: (memberId: string) => void;
   onToast: (message: string, tone?: ToastTone) => void;
 }
 
@@ -44,6 +45,7 @@ export function BalancesPanel({
   onRefresh,
   onMarkPaid,
   onUndoPayment,
+  onEditUpi,
   onToast,
 }: BalancesPanelProps) {
   const [copied, setCopied] = useState(false);
@@ -132,8 +134,15 @@ export function BalancesPanel({
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-ink">{member.name}</p>
-                      <p className="truncate text-xs text-ink/45">
-                        {member.upi_id ?? "No UPI ID"}
+                      <p className="flex items-center gap-1.5 text-xs text-ink/45">
+                        <span className="truncate">{member.upi_id ?? "No UPI ID"}</span>
+                        <button
+                          type="button"
+                          onClick={() => onEditUpi(member.member_id)}
+                          className="shrink-0 font-bold text-sea-700 underline-offset-2 transition hover:text-sea-900 hover:underline"
+                        >
+                          {member.upi_id ? "Edit" : "Add"}
+                        </button>
                       </p>
                     </div>
                   </div>
@@ -199,7 +208,14 @@ export function BalancesPanel({
                           </p>
                         ) : (
                           <p className="mt-0.5 text-xs font-medium text-amber-700">
-                            {settlement.to_name} hasn&apos;t added a UPI ID
+                            {settlement.to_name} hasn&apos;t added a UPI ID ·{" "}
+                            <button
+                              type="button"
+                              onClick={() => onEditUpi(settlement.to_member_id)}
+                              className="font-bold underline underline-offset-2 transition hover:text-amber-900"
+                            >
+                              Add UPI
+                            </button>
                           </p>
                         )}
                       </div>

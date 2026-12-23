@@ -31,6 +31,20 @@ def _clean_text(value: str) -> str:
     return " ".join(value.split())
 
 
+def _clean_upi_id_value(value: Any) -> Any:
+    """Validate an optional UPI ID; blank strings mean "no UPI ID"."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not _UPI_ID_PATTERN.fullmatch(cleaned):
+            raise ValueError("upi_id must look like name@bank")
+        return cleaned
+    return value
+
+
 def _clean_required_name(value: Any, *, field: str) -> Any:
     if isinstance(value, str):
         cleaned = _clean_text(value)
@@ -194,21 +208,25 @@ class MemberCreate(BaseModel):
     @field_validator("upi_id")
     @classmethod
     def _clean_upi_id(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            cleaned = value.strip()
-            if not cleaned:
-                return None
-            if not _UPI_ID_PATTERN.fullmatch(cleaned):
-                raise ValueError("upi_id must look like name@bank")
-            return cleaned
-        return value
+        return _clean_upi_id_value(value)
 
     @field_validator("user_id")
     @classmethod
     def _clean_user_id(cls, value: Any) -> Any:
         return _clean_optional_text(value)
+
+
+class MemberUpdate(BaseModel):
+    """Add, change, or clear a member's UPI ID (any group member may do this)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    upi_id: StrictStr | None = Field(default=None, max_length=120)
+
+    @field_validator("upi_id")
+    @classmethod
+    def _clean_upi_id(cls, value: Any) -> Any:
+        return _clean_upi_id_value(value)
 
 
 class GroupCreate(BaseModel):

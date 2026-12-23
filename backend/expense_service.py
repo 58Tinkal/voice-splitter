@@ -84,6 +84,10 @@ class PaymentNotFoundError(ExpenseServiceError):
     """The requested settlement payment does not exist in the group."""
 
 
+class MemberNotFoundError(ExpenseServiceError):
+    """The requested member does not exist in the group."""
+
+
 @dataclass(frozen=True)
 class PreparedItem:
     name: str
@@ -398,6 +402,49 @@ def join_group(session: Session, group_id: str, *, user_id: str) -> Group:
         if group is None:
             raise GroupNotFoundError(f"group {group_id!r} was not found")
     return group
+
+
+def update_member_upi(
+    session: Session,
+    group: Group,
+    member_id: str,
+    *,
+    upi_id: str | None,
+    user_id: str,
+) -> Member:
+    """Add, change, or clear a member's UPI ID.
+
+    Any member with access to the group may do this so settlement UPI links stay
+    correct. The change is audited and an unchanged UPI ID is a no-op.
+    """
+    member = session.get(Member, member_id)
+    if member is None or member.group_id != group.id:
+        raise MemberNotFoundError(f"member {member_id!r} was not found in this group")
+
+    old_upi_id = member.upi_id
+    if old_upi_id == upi_id:
+        return member
+
+    member.upi_id = upi_id
+    session.add(
+        AuditLog(
+            group_id=group.id,
+            action="member_upi_updated",
+            old_values_json=_json_dumps(
+                {"member_id": member.id, "member_name": member.name, "upi_id": old_upi_id}
+            ),
+            new_values_json=_json_dumps(
+                {
+                    "member_id": member.id,
+                    "member_name": member.name,
+                    "upi_id": upi_id,
+                    "updated_by_user_id": user_id,
+                }
+            ),
+        )
+    )
+    session.commit()
+    return member
 
 
 def _members_by_id(group: Group) -> dict[str, Member]:

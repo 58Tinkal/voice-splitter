@@ -12,6 +12,9 @@ Endpoints
   and linked registered user IDs).
 * ``POST /api/groups/{group_id}/join`` – idempotently join a group via its
   private invite link so it stays listed across logins.
+* ``PATCH /api/groups/{group_id}/members/{member_id}`` – add, change, or clear
+  a member's UPI ID so settlement UPI links stay correct; any group member may
+  do it.
 * ``GET  /api/groups/{group_id}`` – active balances, UPI settlement links, and
   expense history summary. Group reads/writes require the owner or a joined
   member.
@@ -60,6 +63,7 @@ from backend.schemas import (
     GroupCreate,
     GroupOut,
     GroupStateResponse,
+    MemberUpdate,
     PaymentCreate,
     SuggestionOut,
     UserOut,
@@ -201,6 +205,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
         (service.PaymentForbiddenError, 403),
         (service.PaymentConflictError, 409),
         (service.PaymentValidationError, 422),
+        (service.MemberNotFoundError, 404),
         (service.IdempotencyConflictError, 409),
         (VoiceConfigurationError, 503),
         (VoiceProviderError, 502),
@@ -371,6 +376,32 @@ def create_app(
     ) -> dict:
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
+        return service.build_group_state(session, group)
+
+    @app.patch(
+        "/api/groups/{group_id}/members/{member_id}",
+        response_model=GroupStateResponse,
+    )
+    def update_member(
+        group_id: str,
+        member_id: str,
+        payload: MemberUpdate,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        try:
+            service.update_member_upi(
+                session,
+                group,
+                member_id,
+                upi_id=payload.upi_id,
+                user_id=current_user.id,
+            )
+        except Exception:
+            session.rollback()
+            raise
         return service.build_group_state(session, group)
 
     @app.get("/api/groups/{group_id}/audit", response_model=list[AuditLogOut])

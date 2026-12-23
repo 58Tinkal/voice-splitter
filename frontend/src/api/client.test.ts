@@ -243,4 +243,31 @@ describe("api client auth and ownership endpoints", () => {
     expect(init.method).toBe("DELETE");
     expect(init.credentials).toBe("same-origin");
   });
+
+  it("adds, edits, and clears a member's UPI ID with a PATCH body", async () => {
+    const groupState: GroupState = {
+      id: "group-1",
+      name: "Trip",
+      members: [],
+      balances: [],
+      settlements: [],
+      payments: [],
+      expenses: [],
+    };
+    const fetchMock = mockFetch(groupState);
+
+    await api.updateMember("group-1", "member-1", { upi_id: "rahul@upi" });
+    let [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1/members/member-1");
+    expect(init.method).toBe("PATCH");
+    expect(init.credentials).toBe("same-origin");
+    expect(init.headers).toEqual({ "Content-Type": "application/json" });
+    expect(init.body).toBe(JSON.stringify({ upi_id: "rahul@upi" }));
+
+    await api.updateMember("group-1", "member-1", { upi_id: null });
+    [path, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1/members/member-1");
+    expect(init.method).toBe("PATCH");
+    expect(init.body).toBe(JSON.stringify({ upi_id: null }));
+  });
 });

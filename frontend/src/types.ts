@@ -46,6 +46,10 @@ export interface MemberSuggestion {
   upi_id: string | null;
 }
 
+export interface MemberUpdatePayload {
+  upi_id: string | null;
+}
+
 export interface GroupOut {
   id: string;
   name: string;
