@@ -34,9 +34,10 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 from functools import partial
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -71,6 +72,7 @@ from backend.voice import (
 )
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # Whisper API upload limit
+DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
 
 def _get_session(request: Request):
@@ -209,12 +211,16 @@ def create_app(
     *,
     transcriber: Transcriber | None = None,
     extractor: ExpenseExtractor | None = None,
+    frontend_dist: Path | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
     engine = make_engine(resolved_settings.database_url)
     session_factory = make_session_factory(engine)
     resolved_transcriber = transcriber if transcriber is not None else build_transcriber(resolved_settings)
     resolved_extractor = extractor if extractor is not None else build_extractor(resolved_settings)
+    resolved_frontend_dist = (
+        Path(frontend_dist) if frontend_dist is not None else DEFAULT_FRONTEND_DIST
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -230,6 +236,7 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.transcriber = resolved_transcriber
     app.state.extractor = resolved_extractor
+    app.state.frontend_dist = resolved_frontend_dist
     _register_exception_handlers(app)
 
     @app.get("/api/health")
@@ -556,6 +563,39 @@ def create_app(
         service.assert_group_access(session, group, user_id=current_user.id)
         service.delete_expense(session, group, expense_id, user_id=current_user.id)
         return service.build_group_state(session, group)
+
+    @app.api_route(
+        "/{full_path:path}",
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+    )
+    def serve_frontend(full_path: str) -> FileResponse:
+        """Serve the built Vite PWA with SPA fallback for non-API routes."""
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="not found")
+
+        dist_dir = app.state.frontend_dist.resolve()
+        index_path = dist_dir / "index.html"
+        if not index_path.is_file():
+            raise HTTPException(status_code=404, detail="frontend build not found")
+
+        if full_path:
+            candidate = (dist_dir / full_path).resolve()
+            if not candidate.is_relative_to(dist_dir):
+                raise HTTPException(status_code=404, detail="not found")
+            if candidate.is_file():
+                cache_control = (
+                    "public, max-age=31536000, immutable"
+                    if full_path.startswith("assets/")
+                    else "no-cache"
+                )
+                return FileResponse(
+                    candidate, headers={"Cache-Control": cache_control}
+                )
+            if candidate.suffix:
+                raise HTTPException(status_code=404, detail="not found")
+
+        return FileResponse(index_path, headers={"Cache-Control": "no-cache"})
 
     return app
 
