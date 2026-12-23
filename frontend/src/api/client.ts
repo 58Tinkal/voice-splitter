@@ -1,0 +1,129 @@
+import type {
+  AuditLog,
+  GroupCreatePayload,
+  GroupOut,
+  GroupState,
+} from "../types";
+
+export type FetchLike = typeof fetch;
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export class NetworkError extends Error {
+  constructor(message = "Could not reach the server. Check your connection and try again.") {
+    super(message);
+    this.name = "NetworkError";
+  }
+}
+
+function describeValidationItem(item: unknown): string | null {
+  if (typeof item === "string") {
+    return item;
+  }
+  if (!item || typeof item !== "object") {
+    return null;
+  }
+  const record = item as Record<string, unknown>;
+  const msg = typeof record.msg === "string" ? record.msg : null;
+  if (!msg) {
+    return null;
+  }
+  const location = Array.isArray(record.loc)
+    ? record.loc.filter((part) => part !== "body").join(".")
+    : "";
+  return location ? `${location}: ${msg}` : msg;
+}
+
+function detailFromPayload(payload: unknown, fallback: string): string {
+  if (typeof payload === "string" && payload.trim()) {
+    return payload.trim();
+  }
+  if (!payload || typeof payload !== "object") {
+    return fallback;
+  }
+  const detail = (payload as Record<string, unknown>).detail;
+  if (typeof detail === "string" && detail.trim()) {
+    return detail.trim();
+  }
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map(describeValidationItem)
+      .filter((part): part is string => Boolean(part));
+    if (parts.length > 0) {
+      return parts.join("; ");
+    }
+  }
+  return fallback;
+}
+
+export function getErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return "Something went wrong. Please try again.";
+}
+
+export async function requestJson<T>(
+  path: string,
+  init?: RequestInit,
+  fetcher: FetchLike = fetch,
+): Promise<{ data: T; response: Response }> {
+  let response: Response;
+  try {
+    response = await fetcher(path, init);
+  } catch {
+    throw new NetworkError();
+  }
+
+  let payload: unknown = null;
+  const text = await response.text();
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiError(
+      detailFromPayload(payload, `Request failed with status ${response.status}`),
+      response.status,
+    );
+  }
+
+  return { data: payload as T, response };
+}
+
+export const api = {
+  async createGroup(payload: GroupCreatePayload): Promise<GroupOut> {
+    const { data } = await requestJson<GroupOut>("/api/groups", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return data;
+  },
+
+  async getGroup(groupId: string): Promise<GroupState> {
+    const { data } = await requestJson<GroupState>(
+      `/api/groups/${encodeURIComponent(groupId)}`,
+    );
+    return data;
+  },
+
+  async getAudit(groupId: string): Promise<AuditLog[]> {
+    const { data } = await requestJson<AuditLog[]>(
+      `/api/groups/${encodeURIComponent(groupId)}/audit`,
+    );
+    return data;
+  },
+};

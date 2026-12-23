@@ -1,0 +1,464 @@
+"""Integration tests for the FastAPI voice-expense flow.
+
+Uses the deterministic offline Hinglish extractor (no network/API keys), mock
+audio transcripts, and a real SQLite file per test.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from backend.config import Settings
+from backend.main import create_app
+from backend.schemas import VoiceExpenseResponse
+from backend.tests.conftest import (
+    HINGLISH_BILL_TRANSCRIPT,
+    create_trip_group,
+    post_transcript,
+)
+
+CORRECTION_TRANSCRIPT = (
+    "Correction: Rahul ne 1250 rupees diye. Paneer tikka 400, biryani 500, beer 350. "
+    "Aman ko beer se exclude karo. Rahul, Priya, Aman share karenge."
+)
+
+
+def _balances_by_name(body: dict) -> dict[str, int]:
+    return {row["name"]: row["balance_paise"] for row in body["balances"]}
+
+
+def _settlements_by_debtor(body: dict) -> dict[str, dict]:
+    return {row["from_name"]: row for row in body["settlements"]}
+
+
+def test_hinglish_voice_expense_item_exclusion_and_upi_links(client: TestClient):
+    group = create_trip_group(client)
+    group_id = group["id"]
+
+    response = post_transcript(client, group_id, HINGLISH_BILL_TRANSCRIPT, "key-1")
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    VoiceExpenseResponse.model_validate(body)  # response matches documented schema
+
+    expense = body["expense"]
+    assert expense["group_id"] == group_id
+    assert expense["merchant"] is None
+    assert expense["total_paise"] == 120_000
+    assert expense["payer_name"] == "Rahul"
+    assert expense["version"] == 1
+    assert expense["is_correction"] is False
+    assert expense["corrects_expense_id"] is None
+    assert expense["superseded_expense_id"] is None
+    assert expense["transcript"] == HINGLISH_BILL_TRANSCRIPT
+
+    items = {item["name"]: item for item in expense["items"]}
+    assert list(items) == ["Paneer tikka", "biryani", "beer"]
+    assert items["Paneer tikka"]["amount_paise"] == 40_000
+    assert items["biryani"]["amount_paise"] == 50_000
+    assert items["beer"]["amount_paise"] == 30_000
+
+    # Rotation spreads remainder paise: item 0 -> Aman, item 1 -> Priya & Rahul.
+    assert items["Paneer tikka"]["shares"] == {
+        "Rahul": 13_333,
+        "Priya": 13_333,
+        "Aman": 13_334,
+    }
+    assert items["biryani"]["shares"] == {
+        "Rahul": 16_667,
+        "Priya": 16_667,
+        "Aman": 16_666,
+    }
+    # Aman is excluded only from beer; Priya and Rahul split it exactly in half.
+    assert items["beer"]["shares"] == {"Rahul": 15_000, "Priya": 15_000, "Aman": 0}
+    for item in expense["items"]:
+        assert sum(item["shares"].values()) == item["amount_paise"]
+        assert type(item["amount_paise"]) is int
+
+    assert expense["shares"] == {"Rahul": 45_000, "Priya": 45_000, "Aman": 30_000}
+    assert expense["balances"] == {"Rahul": 75_000, "Priya": -45_000, "Aman": -30_000}
+    assert sum(expense["shares"].values()) == 120_000
+    assert sum(expense["balances"].values()) == 0
+
+    assert _balances_by_name(body) == {
+        "Rahul": 75_000,
+        "Priya": -45_000,
+        "Aman": -30_000,
+    }
+    assert [row["name"] for row in body["balances"]] == ["Rahul", "Priya", "Aman"]
+    assert all(type(row["balance_paise"]) is int for row in body["balances"])
+
+    settlements = _settlements_by_debtor(body)
+    assert list(settlements) == ["Aman", "Priya"]
+    assert settlements["Aman"] == {
+        "from_member_id": next(m["id"] for m in group["members"] if m["name"] == "Aman"),
+        "from_name": "Aman",
+        "to_member_id": next(m["id"] for m in group["members"] if m["name"] == "Rahul"),
+        "to_name": "Rahul",
+        "to_upi_id": "rahul@upi",
+        "amount_paise": 30_000,
+        "amount_rupees": "300.00",
+        "upi_link": "upi://pay?pa=rahul@upi&am=300.00&cu=INR",
+    }
+    assert settlements["Priya"] == {
+        "from_member_id": next(m["id"] for m in group["members"] if m["name"] == "Priya"),
+        "from_name": "Priya",
+        "to_member_id": next(m["id"] for m in group["members"] if m["name"] == "Rahul"),
+        "to_name": "Rahul",
+        "to_upi_id": "rahul@upi",
+        "amount_paise": 45_000,
+        "amount_rupees": "450.00",
+        "upi_link": "upi://pay?pa=rahul@upi&am=450.00&cu=INR",
+    }
+
+    # The persisted group state matches the response.
+    state = client.get(f"/api/groups/{group_id}").json()
+    assert _balances_by_name(state) == _balances_by_name(body)
+    assert state["settlements"] == body["settlements"]
+    assert len(state["expenses"]) == 1
+    assert state["expenses"][0]["id"] == expense["id"]
+    assert state["expenses"][0]["is_active"] is True
+
+
+def test_idempotent_retry_replays_and_conflicting_reuse_is_rejected(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+    transcript = (
+        "Rahul paid 900 rupees. Paneer tikka 400, biryani 500. "
+        "Rahul, Priya, Aman share karenge."
+    )
+
+    first = post_transcript(client, group_id, transcript, "retry-key-1")
+    assert first.status_code == 201, first.text
+    first_body = first.json()
+    assert first.headers.get("Idempotency-Replayed") is None
+    assert first_body["expense"]["total_paise"] == 90_000
+    assert first_body["expense"]["shares"] == {
+        "Rahul": 30_000,
+        "Priya": 30_000,
+        "Aman": 30_000,
+    }
+    assert first_body["expense"]["balances"] == {
+        "Rahul": 60_000,
+        "Priya": -30_000,
+        "Aman": -30_000,
+    }
+
+    retry = post_transcript(client, group_id, transcript, "retry-key-1")
+    assert retry.status_code == 201
+    assert retry.headers.get("Idempotency-Replayed") == "true"
+    assert retry.json() == first_body
+
+    conflict = post_transcript(
+        client, group_id, transcript + " Extra line.", "retry-key-1"
+    )
+    assert conflict.status_code == 409
+    assert "different request" in conflict.json()["detail"]
+
+    state = client.get(f"/api/groups/{group_id}").json()
+    assert len(state["expenses"]) == 1
+    audit = client.get(f"/api/groups/{group_id}/audit").json()
+    assert len(audit) == 1
+    assert audit[0]["action"] == "expense_created"
+
+
+def test_voice_correction_supersedes_old_expense_and_preserves_history(client: TestClient):
+    group = create_trip_group(client)
+    group_id = group["id"]
+
+    original = post_transcript(client, group_id, HINGLISH_BILL_TRANSCRIPT, "orig-key")
+    assert original.status_code == 201, original.text
+    old_expense = original.json()["expense"]
+
+    corrected = post_transcript(client, group_id, CORRECTION_TRANSCRIPT, "fix-key-1")
+    assert corrected.status_code == 201, corrected.text
+    corrected_body = corrected.json()
+    VoiceExpenseResponse.model_validate(corrected_body)
+    new_expense = corrected_body["expense"]
+
+    assert new_expense["id"] != old_expense["id"]
+    assert new_expense["total_paise"] == 125_000
+    assert new_expense["payer_name"] == "Rahul"
+    assert new_expense["version"] == 2
+    assert new_expense["is_correction"] is True
+    assert new_expense["corrects_expense_id"] == old_expense["id"]
+    assert new_expense["superseded_expense_id"] is None
+    assert new_expense["transcript"] == CORRECTION_TRANSCRIPT
+
+    items = {item["name"]: item for item in new_expense["items"]}
+    assert items["beer"]["amount_paise"] == 35_000
+    assert items["beer"]["shares"] == {"Rahul": 17_500, "Priya": 17_500, "Aman": 0}
+    assert new_expense["shares"] == {"Rahul": 47_500, "Priya": 47_500, "Aman": 30_000}
+    assert new_expense["balances"] == {
+        "Rahul": 77_500,
+        "Priya": -47_500,
+        "Aman": -30_000,
+    }
+
+    # Running group balances exclude the superseded expense entirely.
+    assert _balances_by_name(corrected_body) == {
+        "Rahul": 77_500,
+        "Priya": -47_500,
+        "Aman": -30_000,
+    }
+    settlements = _settlements_by_debtor(corrected_body)
+    assert settlements["Priya"]["amount_paise"] == 47_500
+    assert settlements["Priya"]["upi_link"] == "upi://pay?pa=rahul@upi&am=475.00&cu=INR"
+    assert settlements["Aman"]["amount_paise"] == 30_000
+    assert settlements["Aman"]["upi_link"] == "upi://pay?pa=rahul@upi&am=300.00&cu=INR"
+
+    state = client.get(f"/api/groups/{group_id}").json()
+    expenses = {expense["id"]: expense for expense in state["expenses"]}
+    assert len(expenses) == 2
+    assert expenses[old_expense["id"]]["is_active"] is False
+    assert expenses[old_expense["id"]]["superseded_by_id"] == new_expense["id"]
+    assert expenses[old_expense["id"]]["version"] == 1
+    assert expenses[new_expense["id"]]["is_active"] is True
+    assert expenses[new_expense["id"]]["corrects_expense_id"] == old_expense["id"]
+    assert _balances_by_name(state) == _balances_by_name(corrected_body)
+
+    audit = client.get(f"/api/groups/{group_id}/audit").json()
+    assert [entry["action"] for entry in audit] == ["expense_created", "expense_corrected"]
+    created_log, corrected_log = audit
+    assert created_log["expense_id"] == old_expense["id"]
+    assert created_log["old_values"] is None
+    assert created_log["new_values"]["total_paise"] == 120_000
+    assert corrected_log["expense_id"] == new_expense["id"]
+    assert corrected_log["target_expense_id"] == old_expense["id"]
+    assert corrected_log["transcript"] == CORRECTION_TRANSCRIPT
+    assert corrected_log["old_values"]["total_paise"] == 120_000
+    assert corrected_log["old_values"]["is_active"] is False
+    assert corrected_log["old_values"]["superseded_by_id"] == new_expense["id"]
+    assert corrected_log["new_values"]["total_paise"] == 125_000
+    assert corrected_log["new_values"]["version"] == 2
+    assert corrected_log["new_values"]["is_active"] is True
+    assert corrected_log["new_values"]["shares"] == {
+        member["id"]: amount
+        for member, amount in zip(group["members"], [47_500, 47_500, 30_000])
+    }
+
+    # Retrying the correction with the same key/payload must not create v3.
+    replay = post_transcript(client, group_id, CORRECTION_TRANSCRIPT, "fix-key-1")
+    assert replay.status_code == 201
+    assert replay.headers.get("Idempotency-Replayed") == "true"
+    assert replay.json() == corrected_body
+    assert len(client.get(f"/api/groups/{group_id}").json()["expenses"]) == 2
+    assert len(client.get(f"/api/groups/{group_id}/audit").json()) == 2
+
+    # A second (non-idempotent) correction versions from the active v2 expense.
+    third_transcript = (
+        "Correction: Rahul ne 1250 rupees diye. Paneer tikka 400, biryani 500, beer 350. "
+        "Rahul, Priya share karenge."
+    )
+    third = post_transcript(client, group_id, third_transcript, "fix-key-2")
+    assert third.status_code == 201, third.text
+    third_body = third.json()
+    assert third_body["expense"]["version"] == 3
+    assert third_body["expense"]["corrects_expense_id"] == new_expense["id"]
+    # Aman is no longer a participant; Priya and Rahul split everything 50/50.
+    assert third_body["expense"]["shares"] == {"Rahul": 62_500, "Priya": 62_500}
+    assert third_body["expense"]["balances"] == {"Rahul": 62_500, "Priya": -62_500}
+    assert _balances_by_name(third_body) == {
+        "Rahul": 62_500,
+        "Priya": -62_500,
+        "Aman": 0,
+    }
+    state_after_third = client.get(f"/api/groups/{group_id}").json()
+    active_ids = [e["id"] for e in state_after_third["expenses"] if e["is_active"]]
+    assert active_ids == [third_body["expense"]["id"]]
+    audit_after_third = client.get(f"/api/groups/{group_id}/audit").json()
+    assert [entry["action"] for entry in audit_after_third] == [
+        "expense_created",
+        "expense_corrected",
+        "expense_corrected",
+    ]
+    assert audit_after_third[-1]["target_expense_id"] == new_expense["id"]
+
+
+def test_merchant_bill_level_exclusion_and_non_itemized_split(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+    transcript = (
+        "Merchant: Dhaba. Priya paid 1000 rupees. "
+        "Rahul, Priya, Aman share karenge. Aman ko poore bill se exclude karo."
+    )
+
+    response = post_transcript(client, group_id, transcript, "dhaba-key")
+    assert response.status_code == 201, response.text
+    body = response.json()
+    expense = body["expense"]
+
+    assert expense["merchant"] == "Dhaba"
+    assert expense["total_paise"] == 100_000
+    assert expense["payer_name"] == "Priya"
+    assert len(expense["items"]) == 1
+    assert expense["items"][0]["name"] == "Dhaba"
+    assert expense["items"][0]["amount_paise"] == 100_000
+    assert expense["items"][0]["shares"] == {
+        "Rahul": 50_000,
+        "Priya": 50_000,
+        "Aman": 0,
+    }
+    assert expense["shares"] == {"Rahul": 50_000, "Priya": 50_000, "Aman": 0}
+    assert expense["balances"] == {"Rahul": -50_000, "Priya": 50_000, "Aman": 0}
+    assert _balances_by_name(body) == {"Rahul": -50_000, "Priya": 50_000, "Aman": 0}
+
+    settlements = _settlements_by_debtor(body)
+    assert list(settlements) == ["Rahul"]
+    assert settlements["Rahul"]["to_name"] == "Priya"
+    assert settlements["Rahul"]["amount_paise"] == 50_000
+    assert settlements["Rahul"]["upi_link"] == "upi://pay?pa=priya@upi&am=500.00&cu=INR"
+
+
+class _FakeTranscriber:
+    def __init__(self, transcript: str) -> None:
+        self.transcript = transcript
+        self.calls: list[tuple[bytes, str, str | None]] = []
+
+    def transcribe(
+        self, audio: bytes, filename: str = "audio.webm", content_type: str | None = None
+    ) -> str:
+        self.calls.append((audio, filename, content_type))
+        return self.transcript
+
+
+def test_audio_upload_is_transcribed_once_and_replayed_idempotently(tmp_path: Path):
+    fake_transcriber = _FakeTranscriber(HINGLISH_BILL_TRANSCRIPT)
+    app = create_app(
+        Settings(
+            database_url=f"sqlite:///{tmp_path / 'audio_test.db'}",
+            extractor_mode="mock",
+            groq_api_key=None,
+        ),
+        transcriber=fake_transcriber,
+    )
+
+    with TestClient(app) as client:
+        group_id = create_trip_group(client)["id"]
+        audio_bytes = b"fake-webm-audio-bytes"
+
+        response = client.post(
+            "/api/voice-expense",
+            data={"group_id": group_id},
+            files={"audio": ("bill.webm", audio_bytes, "audio/webm")},
+            headers={"Idempotency-Key": "audio-key-1"},
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["expense"]["transcript"] == HINGLISH_BILL_TRANSCRIPT
+        assert body["expense"]["total_paise"] == 120_000
+        assert _balances_by_name(body) == {
+            "Rahul": 75_000,
+            "Priya": -45_000,
+            "Aman": -30_000,
+        }
+        assert len(fake_transcriber.calls) == 1
+        assert fake_transcriber.calls[0] == (audio_bytes, "bill.webm", "audio/webm")
+
+        # Idempotent audio retry: same bytes + same key -> replay, no second call.
+        replay = client.post(
+            "/api/voice-expense",
+            data={"group_id": group_id},
+            files={"audio": ("bill.webm", audio_bytes, "audio/webm")},
+            headers={"Idempotency-Key": "audio-key-1"},
+        )
+        assert replay.status_code == 201
+        assert replay.headers.get("Idempotency-Replayed") == "true"
+        assert replay.json() == body
+        assert len(fake_transcriber.calls) == 1
+
+        # Reusing the key with different audio bytes is a conflict.
+        conflict = client.post(
+            "/api/voice-expense",
+            data={"group_id": group_id},
+            files={"audio": ("bill.webm", b"different-audio", "audio/webm")},
+            headers={"Idempotency-Key": "audio-key-1"},
+        )
+        assert conflict.status_code == 409
+        assert len(fake_transcriber.calls) == 1
+
+
+def test_audio_without_groq_key_returns_503_and_other_errors_are_validated(
+    client: TestClient,
+):
+    group_id = create_trip_group(client)["id"]
+
+    # Audio with no GROQ_API_KEY configured -> 503, nothing persisted.
+    audio_response = client.post(
+        "/api/voice-expense",
+        data={"group_id": group_id},
+        files={"audio": ("bill.webm", b"some-audio", "audio/webm")},
+        headers={"Idempotency-Key": "audio-no-key"},
+    )
+    assert audio_response.status_code == 503
+    assert "GROQ_API_KEY" in audio_response.json()["detail"]
+
+    # Missing Idempotency-Key.
+    missing_key = client.post(
+        "/api/voice-expense",
+        json={"group_id": group_id, "transcript": HINGLISH_BILL_TRANSCRIPT},
+    )
+    assert missing_key.status_code == 400
+
+    # Unknown group.
+    unknown_group = post_transcript(client, "no-such-group", HINGLISH_BILL_TRANSCRIPT, "k1")
+    assert unknown_group.status_code == 404
+
+    # Empty transcript.
+    empty = post_transcript(client, group_id, "   ", "k2")
+    assert empty.status_code == 422
+
+    # Transcript the offline parser cannot understand.
+    unsupported = post_transcript(client, group_id, "Hello, kaise ho?", "k3")
+    assert unsupported.status_code == 422
+
+    # Both audio and transcript -> rejected.
+    both = client.post(
+        "/api/voice-expense",
+        data={"group_id": group_id, "transcript": HINGLISH_BILL_TRANSCRIPT},
+        files={"audio": ("bill.webm", b"some-audio", "audio/webm")},
+        headers={"Idempotency-Key": "k4"},
+    )
+    assert both.status_code == 422
+
+    # Explicit total disagrees with itemized sum -> deterministic validation error.
+    mismatch_transcript = (
+        "Rahul paid 1300 rupees. Paneer tikka 400, biryani 500, beer 300. "
+        "Total 1300 rupees. Rahul, Priya, Aman share karenge."
+    )
+    mismatch = post_transcript(client, group_id, mismatch_transcript, "k5")
+    assert mismatch.status_code == 422
+    assert "does not match the sum of item amounts" in mismatch.json()["detail"]
+
+    # Everyone excluded from a positive bill -> 422.
+    all_excluded_transcript = (
+        "Rahul paid 500 rupees. Rahul, Priya share karenge. "
+        "Rahul ko poore bill se exclude karo. Priya ko poore bill se exclude karo."
+    )
+    all_excluded = post_transcript(client, group_id, all_excluded_transcript, "k6")
+    assert all_excluded.status_code == 422
+    assert "no eligible participants" in all_excluded.json()["detail"]
+
+    # None of the rejected requests created an expense.
+    state = client.get(f"/api/groups/{group_id}").json()
+    assert state["expenses"] == []
+
+
+def test_group_creation_validation(client: TestClient):
+    duplicate = client.post(
+        "/api/groups",
+        json={
+            "name": "Dup",
+            "members": [{"name": "Rahul"}, {"name": " rahul "}],
+        },
+    )
+    assert duplicate.status_code == 422
+
+    bad_upi = client.post(
+        "/api/groups",
+        json={"name": "Bad UPI", "members": [{"name": "Rahul", "upi_id": "not-a-upi"}]},
+    )
+    assert bad_upi.status_code == 422
+
+    empty_members = client.post("/api/groups", json={"name": "Empty", "members": []})
+    assert empty_members.status_code == 422

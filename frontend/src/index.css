@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+
+  --color-paper: #f4f0e6;
+  --color-paper-deep: #ebe4d5;
+  --color-ink: #102a26;
+
+  --color-sea-50: #eef9f5;
+  --color-sea-100: #d6f1e7;
+  --color-sea-200: #b0e3d3;
+  --color-sea-300: #7bcdb6;
+  --color-sea-400: #45b096;
+  --color-sea-500: #1a8f78;
+  --color-sea-600: #0f6f5d;
+  --color-sea-700: #0c5649;
+  --color-sea-800: #0a453b;
+  --color-sea-900: #083a32;
+
+  --color-sun: #f4b740;
+  --color-sun-soft: #fcebc4;
+
+  --shadow-soft: 0 18px 50px -24px rgba(16, 42, 38, 0.28);
+  --shadow-card:
+    0 1px 0 0 rgba(255, 255, 255, 0.8) inset, 0 20px 45px -30px rgba(16, 42, 38, 0.35);
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    min-height: 100dvh;
+    margin: 0;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    background-image:
+      radial-gradient(60rem 38rem at 110% -10%, rgba(244, 183, 64, 0.22), transparent 60%),
+      radial-gradient(45rem 35rem at -15% 25%, rgba(26, 143, 120, 0.16), transparent 65%),
+      linear-gradient(180deg, #f7f3ea 0%, #f1ecdf 100%);
+    background-attachment: fixed;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    background: rgba(244, 183, 64, 0.45);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-3xl border border-white/80 bg-white/80 shadow-card backdrop-blur-sm;
+  }
+
+  .eyebrow {
+    @apply text-[11px] font-bold uppercase tracking-[0.18em] text-ink/50;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-2xl bg-sea-700 px-4 py-3 text-sm font-semibold text-white shadow-[0_10px_24px_-12px_rgba(12,86,73,0.9)] transition hover:bg-sea-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-2xl border border-ink/10 bg-white/80 px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-sea-600/30 hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-sm font-semibold text-ink/70 transition hover:bg-white/70 hover:text-ink active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .field {
+    @apply w-full rounded-2xl border border-ink/10 bg-white/85 px-4 py-3 text-base text-ink shadow-sm outline-none transition placeholder:text-ink/30 focus:border-sea-500 focus:ring-4 focus:ring-sea-500/10 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide;
+  }
+}
+
+@keyframes drawing-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawer-slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0.5;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes wave-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes soft-pulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+.animate-fade-in {
+  animation: drawing-fade-in 200ms ease-out both;
+}
+
+.animate-drawer-in {
+  animation: drawer-slide-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.wave-bar {
+  transform-origin: center;
+  animation: wave-bounce 900ms ease-in-out infinite;
+}
+
+.recording-pulse {
+  animation: soft-pulse 1.4s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,171 @@
+"""SQLAlchemy models.
+
+Every monetary column is an integer paise column (``BigInteger`` maps to
+SQLite INTEGER affinity); floats are never used.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from backend.database import Base
+
+# SQLite stores INTEGER natively; other databases use BIGINT for large paise totals.
+Paise = BigInteger().with_variant(Integer, "sqlite")
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Group(Base):
+    __tablename__ = "groups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    members: Mapped[list["Member"]] = relationship(
+        back_populates="group",
+        cascade="all, delete-orphan",
+        order_by="Member.sort_order",
+    )
+
+
+class Member(Base):
+    __tablename__ = "members"
+    __table_args__ = (
+        UniqueConstraint("group_id", "name_key", name="uq_members_group_name_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    name_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    upi_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    group: Mapped[Group] = relationship(back_populates="members")
+
+
+class Expense(Base):
+    __tablename__ = "expenses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    merchant: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    total_paise: Mapped[int] = mapped_column(Paise, nullable=False)
+    payer_member_id: Mapped[str] = mapped_column(
+        ForeignKey("members.id"), nullable=False, index=True
+    )
+    transcript: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="text")
+    is_correction: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    corrects_expense_id: Mapped[str | None] = mapped_column(
+        ForeignKey("expenses.id"), nullable=True, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    superseded_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("expenses.id"), nullable=True
+    )
+    extraction_json: Mapped[str] = mapped_column(Text, nullable=False)
+    shares_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    items: Mapped[list["ExpenseItem"]] = relationship(
+        back_populates="expense",
+        cascade="all, delete-orphan",
+        order_by="ExpenseItem.position",
+    )
+    payer: Mapped[Member] = relationship(foreign_keys=[payer_member_id])
+
+
+class ExpenseItem(Base):
+    __tablename__ = "expense_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    expense_id: Mapped[str] = mapped_column(
+        ForeignKey("expenses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Paise, nullable=False)
+    payer_member_id: Mapped[str] = mapped_column(ForeignKey("members.id"), nullable=False)
+    participant_member_ids_json: Mapped[str] = mapped_column(Text, nullable=False)
+    excluded_member_ids_json: Mapped[str] = mapped_column(Text, nullable=False)
+    shares_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+    expense: Mapped[Expense] = relationship(back_populates="items")
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_keys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False, default=201)
+    response_json: Mapped[str] = mapped_column(Text, nullable=False)
+    expense_id: Mapped[str | None] = mapped_column(
+        ForeignKey("expenses.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class AuditLog(Base):
+    """Immutable audit/correction history snapshot for every expense write."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    expense_id: Mapped[str | None] = mapped_column(
+        ForeignKey("expenses.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    target_expense_id: Mapped[str | None] = mapped_column(
+        ForeignKey("expenses.id", ondelete="SET NULL"), nullable=True
+    )
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    old_values_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_values_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
