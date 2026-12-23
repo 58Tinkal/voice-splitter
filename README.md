@@ -6,7 +6,8 @@ deterministic split in integer paise.
 
 You can create groups, add members (including registered users via name
 suggestions), invite people with a private link, record or type a bill, review
-per-item shares, settle up with UPI links, and keep a correction/audit history.
+per-item shares, settle up with UPI links, mark transfers as paid (via UPI or
+externally), and keep a correction/audit history.
 
 ## What's inside
 
@@ -91,13 +92,35 @@ The flow for `POST /api/voice-expense`:
 - Every write is recorded in `audit_logs` and shown in the frontend History
   drawer.
 
-### 5. Frontend experience
+### 5. Settling up and completed payments
+
+- The group state (`GET /api/groups/{id}`) returns member balances, simplified
+  settlements, and the completed-payment history.
+- After paying a suggested transfer — through the in-app **Pay via UPI** link or
+  by any other method (cash, bank transfer, another UPI app) — the user marks it
+  paid via `POST /api/groups/{id}/payments` with `method` set to `upi` or
+  `external`.
+- A recorded payment is applied to the members' remaining balances: the payer's
+  balance increases by the amount paid and the recipient's decreases. Balances
+  still sum to zero, and `simplify_debts` recomputes the remaining transfers so
+  fewer/different payments may be needed.
+- Amounts are validated in integer paise against the payer's outstanding debt
+  and the recipient's outstanding credit; overpayments, wrong-direction
+  transfers, and settled members are rejected (`409`).
+- Payments are per group: recording one in one group never changes another
+  group's balances or history.
+- The group owner or the person who recorded a payment can undo it
+  (`DELETE /api/groups/{id}/payments/{payment_id}`); both actions are written to
+  `audit_logs`.
+
+### 6. Frontend experience
 
 - Auth screen with login/signup and invite-link continuation.
 - Group setup with member-name suggestions and UPI entry.
 - Group switcher, invite-link copy, voice recorder/transcript input, latest
-  split card, expense list with edit/delete controls, balances/settlements, and
-  audit drawer.
+  split card, expense list with edit/delete controls, balances/settlements with
+  a "Mark as paid" dialog for both UPI and external payments, completed-payment
+  history with undo, and audit drawer.
 - On session expiry (`401`) the UI returns to the sign-in screen. On a stale
   `403`/`404` group it removes the inaccessible group from local storage.
 - PWA service worker precaches the built app shell and updates automatically.
@@ -112,7 +135,7 @@ voice-splitter/
 │   ├── database.py          # engine, session factory, additive migrations
 │   ├── expense_service.py   # groups, suggestions, splits persistence, balances, audit
 │   ├── main.py              # FastAPI app and HTTP endpoints
-│   ├── models.py            # SQLAlchemy models (9 tables)
+│   ├── models.py            # SQLAlchemy models (10 tables)
 │   ├── schemas.py           # strict Pydantic request/response schemas
 │   ├── splitter.py          # deterministic integer-paise split calculator
 │   ├── voice.py             # Whisper transcription + LLM/offline extraction
@@ -147,11 +170,13 @@ voice-splitter/
 | `GET` | `/api/groups` | Groups owned by or joined by the current user |
 | `POST` | `/api/groups` | Create a group and its members |
 | `POST` | `/api/groups/{group_id}/join` | Idempotently join via invite link |
-| `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, expenses |
+| `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, payments, expenses |
 | `GET` | `/api/groups/{group_id}/audit` | Expense/audit history |
 | `POST` | `/api/voice-expense` | Transcribe/extract/split/persist a bill |
 | `PATCH` | `/api/groups/{group_id}/expenses/{expense_id}` | Creator-only edit/correction |
 | `DELETE` | `/api/groups/{group_id}/expenses/{expense_id}` | Creator-only soft delete |
+| `POST` | `/api/groups/{group_id}/payments` | Mark a settlement paid (UPI or external) and re-simplify |
+| `DELETE` | `/api/groups/{group_id}/payments/{payment_id}` | Owner/recorder-only undo of a completed payment |
 
 FastAPI also exposes interactive docs at `/docs` while the backend is running.
 
@@ -173,7 +198,8 @@ The backend auto-creates tables and applies additive migrations on startup
 - `expenses` — active/corrected/deleted bill versions and metadata
 - `expense_items` — per-item amounts, payers, participants, exclusions, shares
 - `idempotency_keys` — stored response per request key
-- `audit_logs` — immutable create/edit/delete snapshots
+- `settlement_payments` — completed transfers (payer, recipient, integer paise, UPI/external, recorder)
+- `audit_logs` — immutable create/edit/delete/payment snapshots
 
 For Supabase PostgreSQL, `DATABASE_URL` is normalized to the
 `postgresql+psycopg` driver automatically. Keep the database private and do not

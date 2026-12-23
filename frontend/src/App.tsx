@@ -9,6 +9,7 @@ import { DeleteExpenseDialog } from "./components/DeleteExpenseDialog";
 import { EditExpenseDialog } from "./components/EditExpenseDialog";
 import { ExpenseList } from "./components/ExpenseList";
 import { GroupSetup } from "./components/GroupSetup";
+import { MarkPaidDialog } from "./components/MarkPaidDialog";
 import {
   AlertIcon,
   BrandMark,
@@ -42,6 +43,9 @@ import type {
   ExpenseSummary,
   GroupCreatePayload,
   GroupState,
+  PaymentMethod,
+  Settlement,
+  SettlementPayment,
   ToastState,
   ToastTone,
   User,
@@ -189,6 +193,7 @@ export default function App() {
   const [loggingOut, setLoggingOut] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseSummary | null>(null);
   const [deletingExpense, setDeletingExpense] = useState<ExpenseSummary | null>(null);
+  const [markingPaid, setMarkingPaid] = useState<Settlement | null>(null);
 
   const groupRequestRef = useRef(0);
   const toastIdRef = useRef(0);
@@ -217,6 +222,7 @@ export default function App() {
     setLatestReplayed(false);
     setEditingExpense(null);
     setDeletingExpense(null);
+    setMarkingPaid(null);
     setActiveGroupId(null);
     saveActiveGroupId(null);
     if (clearStoredGroups) {
@@ -507,6 +513,7 @@ export default function App() {
     setLatestReplayed(false);
     setEditingExpense(null);
     setDeletingExpense(null);
+    setMarkingPaid(null);
     setSavedGroups([]);
     saveSavedGroups([]);
     setActiveGroupId(null);
@@ -541,6 +548,7 @@ export default function App() {
       setAuditOpen(false);
       setEditingExpense(null);
       setDeletingExpense(null);
+      setMarkingPaid(null);
       setActiveGroupId(groupId);
       saveActiveGroupId(groupId);
       void refreshGroup(groupId);
@@ -633,6 +641,41 @@ export default function App() {
 
   const closeEditDialog = useCallback(() => setEditingExpense(null), []);
   const closeDeleteDialog = useCallback(() => setDeletingExpense(null), []);
+  const closeMarkPaidDialog = useCallback(() => setMarkingPaid(null), []);
+
+  const handleConfirmPayment = useCallback(
+    async (method: PaymentMethod) => {
+      if (!group || !markingPaid) {
+        return;
+      }
+      const groupId = group.id;
+      const state = await api.recordPayment(groupId, {
+        from_member_id: markingPaid.from_member_id,
+        to_member_id: markingPaid.to_member_id,
+        amount_paise: markingPaid.amount_paise,
+        method,
+      });
+      setMarkingPaid(null);
+      applyGroupState(state);
+      showToast(
+        "Payment marked complete — remaining transfers simplified.",
+        "success",
+      );
+    },
+    [applyGroupState, group, markingPaid, showToast],
+  );
+
+  const handleUndoPayment = useCallback(
+    async (payment: SettlementPayment) => {
+      if (!group) {
+        return;
+      }
+      const state = await api.undoPayment(group.id, payment.id);
+      applyGroupState(state);
+      showToast("Payment undone — balances and settlements restored.", "info");
+    },
+    [applyGroupState, group, showToast],
+  );
 
   const handleSaveEdit = useCallback(
     async (transcript: string) => {
@@ -818,6 +861,8 @@ export default function App() {
                     onRefresh={() => {
                       void refreshGroup(group.id);
                     }}
+                    onMarkPaid={setMarkingPaid}
+                    onUndoPayment={handleUndoPayment}
                     onToast={showToast}
                   />
                 </aside>
@@ -853,6 +898,15 @@ export default function App() {
           expense={deletingExpense}
           onConfirm={handleConfirmDelete}
           onClose={closeDeleteDialog}
+        />
+      ) : null}
+
+      {markingPaid && group ? (
+        <MarkPaidDialog
+          key={`${markingPaid.from_member_id}:${markingPaid.to_member_id}:${markingPaid.amount_paise}`}
+          settlement={markingPaid}
+          onConfirm={handleConfirmPayment}
+          onClose={closeMarkPaidDialog}
         />
       ) : null}
 

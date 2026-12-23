@@ -6,6 +6,7 @@ import type {
   GroupOut,
   GroupState,
   MemberSuggestion,
+  PaymentCreatePayload,
   SignupPayload,
   User,
   VoiceExpenseResponse,
@@ -209,6 +210,26 @@ export const api = {
   async deleteExpense(groupId: string, expenseId: string): Promise<GroupState> {
     const { data } = await requestJson<GroupState>(
       `/api/groups/${encodeURIComponent(groupId)}/expenses/${encodeURIComponent(expenseId)}`,
+      { method: "DELETE" },
+    );
+    return data;
+  },
+
+  async recordPayment(groupId: string, payload: PaymentCreatePayload): Promise<GroupState> {
+    const { data } = await requestJson<GroupState>(
+      `/api/groups/${encodeURIComponent(groupId)}/payments`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async undoPayment(groupId: string, paymentId: string): Promise<GroupState> {
+    const { data } = await requestJson<GroupState>(
+      `/api/groups/${encodeURIComponent(groupId)}/payments/${encodeURIComponent(paymentId)}`,
       { method: "DELETE" },
     );
     return data;

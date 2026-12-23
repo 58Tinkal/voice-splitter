@@ -169,6 +169,7 @@ describe("api client auth and ownership endpoints", () => {
       members: [],
       balances: [],
       settlements: [],
+      payments: [],
       expenses: [],
     };
     fetchMock.mockResolvedValueOnce(
@@ -178,6 +179,67 @@ describe("api client auth and ownership endpoints", () => {
     expect(deleted).toEqual(groupState);
     [path, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
     expect(path).toBe("/api/groups/group-1/expenses/expense-1");
+    expect(init.method).toBe("DELETE");
+    expect(init.credentials).toBe("same-origin");
+  });
+
+  it("records a completed payment and undoes it using integer paise", async () => {
+    const groupState: GroupState = {
+      id: "group-1",
+      name: "Trip",
+      members: [],
+      balances: [],
+      settlements: [],
+      payments: [
+        {
+          id: "payment-1",
+          group_id: "group-1",
+          from_member_id: "m-aman",
+          from_name: "Aman",
+          to_member_id: "m-rahul",
+          to_name: "Rahul",
+          amount_paise: 30_000,
+          amount_rupees: "300.00",
+          method: "upi",
+          created_by_user_id: "user-1",
+          created_by_name: "Tester",
+          created_at: "2026-12-23T10:00:00Z",
+        },
+      ],
+      expenses: [],
+    };
+    const fetchMock = mockFetch(groupState, 201);
+
+    const recorded = await api.recordPayment("group-1", {
+      from_member_id: "m-aman",
+      to_member_id: "m-rahul",
+      amount_paise: 30_000,
+      method: "upi",
+    });
+
+    expect(recorded).toEqual(groupState);
+    let [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1/payments");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("same-origin");
+    expect(init.headers).toEqual({ "Content-Type": "application/json" });
+    expect(init.body).toBe(
+      JSON.stringify({
+        from_member_id: "m-aman",
+        to_member_id: "m-rahul",
+        amount_paise: 30_000,
+        method: "upi",
+      }),
+    );
+
+    const afterUndo = { ...groupState, payments: [] };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(afterUndo), { status: 200 }),
+    );
+    const undone = await api.undoPayment("group-1", "payment-1");
+    expect(undone).toEqual(afterUndo);
+    [path, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1/payments/payment-1");
     expect(init.method).toBe("DELETE");
     expect(init.credentials).toBe("same-origin");
   });

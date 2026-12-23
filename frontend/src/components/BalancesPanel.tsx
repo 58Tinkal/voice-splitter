@@ -1,10 +1,16 @@
 import { useState } from "react";
 
+import { getErrorMessage } from "../api/client";
 import { copyText } from "../lib/clipboard";
-import { initials } from "../lib/format";
+import { formatDateTime, initials } from "../lib/format";
 import { formatPaise, formatSignedPaise } from "../lib/money";
 import { buildWhatsAppSummary } from "../lib/summary";
-import type { GroupState, ToastTone } from "../types";
+import type {
+  GroupState,
+  Settlement,
+  SettlementPayment,
+  ToastTone,
+} from "../types";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -17,6 +23,8 @@ interface BalancesPanelProps {
   group: GroupState;
   refreshing: boolean;
   onRefresh: () => void;
+  onMarkPaid: (settlement: Settlement) => void;
+  onUndoPayment: (payment: SettlementPayment) => Promise<void>;
   onToast: (message: string, tone?: ToastTone) => void;
 }
 
@@ -30,8 +38,16 @@ function balanceLabel(paise: number): string {
   return "settled";
 }
 
-export function BalancesPanel({ group, refreshing, onRefresh, onToast }: BalancesPanelProps) {
+export function BalancesPanel({
+  group,
+  refreshing,
+  onRefresh,
+  onMarkPaid,
+  onUndoPayment,
+  onToast,
+}: BalancesPanelProps) {
   const [copied, setCopied] = useState(false);
+  const [undoingId, setUndoingId] = useState<string | null>(null);
 
   const handleCopy = async () => {
     const copiedOk = await copyText(buildWhatsAppSummary(group));
@@ -41,6 +57,17 @@ export function BalancesPanel({ group, refreshing, onRefresh, onToast }: Balance
       window.setTimeout(() => setCopied(false), 2200);
     } else {
       onToast("Couldn't access the clipboard. Please copy manually.", "error");
+    }
+  };
+
+  const handleUndoPayment = async (payment: SettlementPayment) => {
+    setUndoingId(payment.id);
+    try {
+      await onUndoPayment(payment);
+    } catch (caught) {
+      onToast(getErrorMessage(caught), "error");
+    } finally {
+      setUndoingId(null);
     }
   };
 
@@ -176,29 +203,87 @@ export function BalancesPanel({ group, refreshing, onRefresh, onToast }: Balance
                           </p>
                         )}
                       </div>
-                      {settlement.upi_link ? (
-                        <a
-                          href={settlement.upi_link}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-2xl bg-sea-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-[0_10px_20px_-12px_rgba(12,86,73,0.9)] transition hover:bg-sea-800 active:scale-[0.98]"
+                      <div className="flex shrink-0 flex-col items-stretch gap-1.5">
+                        {settlement.upi_link ? (
+                          <a
+                            href={settlement.upi_link}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-sea-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-[0_10px_20px_-12px_rgba(12,86,73,0.9)] transition hover:bg-sea-800 active:scale-[0.98]"
+                          >
+                            Pay via UPI
+                            <ArrowUpRightIcon className="h-3.5 w-3.5" />
+                          </a>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => onMarkPaid(settlement)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-sea-700/20 bg-white px-3 py-2 text-xs font-bold text-sea-800 transition hover:bg-sea-50 active:scale-[0.98]"
                         >
-                          Pay via UPI
-                          <ArrowUpRightIcon className="h-3.5 w-3.5" />
-                        </a>
-                      ) : (
-                        <span
-                          aria-disabled="true"
-                          className="inline-flex shrink-0 cursor-not-allowed items-center rounded-2xl border border-ink/10 bg-white/60 px-3 py-2 text-xs font-semibold text-ink/35"
-                        >
-                          No UPI link
-                        </span>
-                      )}
+                          <CheckIcon className="h-3.5 w-3.5" />
+                          Mark as paid
+                        </button>
+                      </div>
                     </div>
+                    <p className="mt-2 text-[11px] leading-relaxed text-ink/40">
+                      Paid via the UPI link or somewhere else? Mark it as paid and the
+                      remaining transfers are simplified automatically.
+                    </p>
                   </li>
                 );
               })}
             </ul>
           )}
         </div>
+
+        {group.payments.length > 0 ? (
+          <div>
+            <h3 className="mb-2.5 text-xs font-bold uppercase tracking-[0.14em] text-ink/45">
+              Completed payments
+            </h3>
+            <ul className="space-y-2">
+              {group.payments.map((payment) => (
+                <li
+                  key={payment.id}
+                  className="rounded-2xl border border-sea-900/10 bg-white/75 px-3 py-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sea-100 text-sea-700">
+                        <CheckIcon className="h-3 w-3" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-ink">
+                          {payment.from_name}
+                          <span className="mx-1 font-normal text-ink/40">paid</span>
+                          {payment.to_name}
+                        </p>
+                        <p className="mt-0.5 text-xs leading-relaxed text-ink/50">
+                          <span className="font-bold tabular-nums text-sea-900">
+                            {formatPaise(payment.amount_paise)}
+                          </span>
+                          {" · "}
+                          {payment.method === "upi" ? "UPI" : "Paid elsewhere"}
+                          {payment.created_by_name
+                            ? ` · marked by ${payment.created_by_name}`
+                            : ""}
+                          {" · "}
+                          {formatDateTime(payment.created_at)}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleUndoPayment(payment)}
+                      disabled={undoingId !== null}
+                      className="shrink-0 rounded-lg px-1.5 py-1 text-[11px] font-bold text-ink/45 underline-offset-2 transition hover:text-sea-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {undoingId === payment.id ? "Undoing…" : "Undo"}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
 
         <button type="button" onClick={handleCopy} className="btn-secondary w-full">
           {copied ? (

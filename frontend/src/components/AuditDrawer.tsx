@@ -6,6 +6,7 @@ import { formatPaise } from "../lib/money";
 import type { AuditLog, GroupState } from "../types";
 import {
   AlertIcon,
+  CheckIcon,
   HistoryIcon,
   PlusIcon,
   RefreshIcon,
@@ -31,6 +32,10 @@ interface AuditSnapshot {
   superseded_by_id?: string | null;
   deleted_at?: string | null;
   shares?: Record<string, number>;
+  from_name?: string;
+  to_name?: string;
+  amount_paise?: number;
+  method?: string;
 }
 
 function snapshotOf(value: Record<string, unknown> | null): AuditSnapshot | null {
@@ -59,6 +64,12 @@ function actionLabel(action: string): string {
   }
   if (action === "expense_deleted") {
     return "Expense deleted";
+  }
+  if (action === "payment_recorded") {
+    return "Payment marked complete";
+  }
+  if (action === "payment_undone") {
+    return "Payment undone";
   }
   return action.replace(/_/g, " ");
 }
@@ -106,9 +117,17 @@ function AuditEntry({
   const isCorrection =
     entry.action === "expense_corrected" || entry.action === "expense_edited";
   const isDeletion = entry.action === "expense_deleted";
+  const isPayment =
+    entry.action === "payment_recorded" || entry.action === "payment_undone";
+  const paymentSnapshot = isPayment ? (newSnapshot ?? oldSnapshot) : null;
   const version = newSnapshot?.version ?? oldSnapshot?.version;
-  const sourceLabel =
-    entry.source === "audio" ? "Voice" : entry.source === "text" ? "Transcript" : "Unknown";
+  const sourceLabel = isPayment
+    ? "Settlement"
+    : entry.source === "audio"
+      ? "Voice"
+      : entry.source === "text"
+        ? "Transcript"
+        : "Unknown";
 
   return (
     <article className="rounded-3xl border border-ink/10 bg-white/75 p-4 shadow-sm">
@@ -118,15 +137,17 @@ function AuditEntry({
             className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-2xl ${
               isDeletion
                 ? "bg-rose-50 text-rose-700"
-                : isCorrection
+                : isCorrection || entry.action === "payment_undone"
                   ? "bg-sun-soft text-amber-800"
                   : "bg-sea-100 text-sea-800"
             }`}
           >
             {isDeletion ? (
               <TrashIcon className="h-4 w-4" />
-            ) : isCorrection ? (
+            ) : isCorrection || entry.action === "payment_undone" ? (
               <HistoryIcon className="h-4 w-4" />
+            ) : isPayment ? (
+              <CheckIcon className="h-4 w-4" />
             ) : (
               <PlusIcon className="h-4 w-4" />
             )}
@@ -143,7 +164,40 @@ function AuditEntry({
         ) : null}
       </div>
 
-      {isCorrection && oldSnapshot && newSnapshot ? (
+      {isPayment && paymentSnapshot ? (
+        <div
+          className={`mt-3 rounded-2xl border p-3 ${
+            entry.action === "payment_undone"
+              ? "border-rose-200/70 bg-rose-50/60"
+              : "border-sea-900/5 bg-sea-50/70"
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span
+              className={
+                entry.action === "payment_undone"
+                  ? "font-semibold text-ink/45 line-through decoration-ink/25"
+                  : "font-bold text-sea-900"
+              }
+            >
+              {typeof paymentSnapshot.amount_paise === "number"
+                ? formatPaise(paymentSnapshot.amount_paise)
+                : "—"}
+            </span>
+            <span className="text-ink/50">
+              {paymentSnapshot.from_name} → {paymentSnapshot.to_name}
+            </span>
+            <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-ink/60">
+              {paymentSnapshot.method === "upi" ? "UPI" : "Paid elsewhere"}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-ink/50">
+            {entry.action === "payment_undone"
+              ? "Removed from completed payments · balances restored"
+              : "Marked complete · remaining transfers re-simplified"}
+          </p>
+        </div>
+      ) : isCorrection && oldSnapshot && newSnapshot ? (
         <div className="mt-3 rounded-2xl border border-sea-900/5 bg-sea-50/70 p-3">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-semibold text-ink/45 line-through decoration-ink/25">

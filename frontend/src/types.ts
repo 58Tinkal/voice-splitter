@@ -71,6 +71,30 @@ export interface Settlement {
   upi_link: string | null;
 }
 
+export type PaymentMethod = "upi" | "external";
+
+export interface SettlementPayment {
+  id: string;
+  group_id: string;
+  from_member_id: string;
+  from_name: string;
+  to_member_id: string;
+  to_name: string;
+  amount_paise: number;
+  amount_rupees: string;
+  method: PaymentMethod;
+  created_by_user_id: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface PaymentCreatePayload {
+  from_member_id: string;
+  to_member_id: string;
+  amount_paise: number;
+  method: PaymentMethod;
+}
+
 export interface ItemSplit {
   name: string;
   amount_paise: number;
@@ -126,6 +150,7 @@ export interface GroupState {
   members: Member[];
   balances: Balance[];
   settlements: Settlement[];
+  payments: SettlementPayment[];
   expenses: ExpenseSummary[];
 }
 

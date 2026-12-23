@@ -38,6 +38,7 @@ const group: GroupState = {
       upi_link: "upi://pay?pa=rahul@upi&am=450.00&cu=INR",
     },
   ],
+  payments: [],
   expenses: [],
 };
 
