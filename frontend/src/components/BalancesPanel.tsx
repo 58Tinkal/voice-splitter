@@ -4,6 +4,7 @@ import { getErrorMessage } from "../api/client";
 import { copyText } from "../lib/clipboard";
 import { formatDateTime, initials } from "../lib/format";
 import { formatPaise, formatSignedPaise } from "../lib/money";
+import { shareSummary } from "../lib/share";
 import { buildWhatsAppSummary } from "../lib/summary";
 import type {
   GroupState,
@@ -17,11 +18,13 @@ import {
   CopyIcon,
   DownloadIcon,
   RefreshIcon,
+  ShareIcon,
   UsersIcon,
 } from "./Icons";
 
 interface BalancesPanelProps {
   group: GroupState;
+  inviteUrl: string;
   refreshing: boolean;
   onRefresh: () => void;
   onMarkPaid: (settlement: Settlement) => void;
@@ -42,6 +45,7 @@ function balanceLabel(paise: number): string {
 
 export function BalancesPanel({
   group,
+  inviteUrl,
   refreshing,
   onRefresh,
   onMarkPaid,
@@ -51,6 +55,20 @@ export function BalancesPanel({
 }: BalancesPanelProps) {
   const [copied, setCopied] = useState(false);
   const [undoingId, setUndoingId] = useState<string | null>(null);
+
+  const handleShare = async () => {
+    const outcome = await shareSummary(
+      buildWhatsAppSummary(group, inviteUrl),
+      `${group.name} — Voice Splitter`,
+    );
+    if (outcome === "shared") {
+      onToast("Summary shared.", "success");
+    } else if (outcome === "copied") {
+      onToast("Summary copied to clipboard.", "success");
+    } else {
+      onToast("Opening WhatsApp with the summary…", "info");
+    }
+  };
 
   const handleCopy = async () => {
     const copiedOk = await copyText(buildWhatsAppSummary(group));
@@ -314,6 +332,11 @@ export function BalancesPanel({
               Copy WhatsApp Summary
             </>
           )}
+        </button>
+
+        <button type="button" onClick={() => void handleShare()} className="btn-primary w-full">
+          <ShareIcon className="h-4 w-4" />
+          Share balances
         </button>
 
         <a

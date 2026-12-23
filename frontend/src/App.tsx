@@ -889,6 +889,7 @@ export default function App() {
                 <aside className="space-y-5 lg:sticky lg:top-24">
                   <BalancesPanel
                     group={group}
+                    inviteUrl={buildInviteUrl(group.id, window.location.href)}
                     refreshing={loadingGroup}
                     onRefresh={() => {
                       void refreshGroup(group.id);

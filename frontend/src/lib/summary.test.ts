@@ -65,8 +65,7 @@ describe("buildWhatsAppSummary", () => {
     );
   });
 
-  it("handles a new group with no bills", () => {
-    const empty: GroupState = {
+  it("handles a new group with no bills", () => {    const empty: GroupState = {
       ...group,
       balances: group.members.map((member) => ({
         member_id: member.id,
@@ -80,5 +79,10 @@ describe("buildWhatsAppSummary", () => {
     expect(summary).toContain("• Rahul: ₹0.00");
     expect(summary).toContain("All settled up — no payments needed.");
     expect(summary).not.toContain("upi://");
+  });
+
+  it("appends the group invite URL when provided", () => {
+    const summary = buildWhatsAppSummary(group, "https://example.com/?group=group-1");
+    expect(summary).toContain("Join the group: https://example.com/?group=group-1");
   });
 });

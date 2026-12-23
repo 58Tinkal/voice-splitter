@@ -5,7 +5,10 @@ import { formatPaise, formatSignedPaise } from "./money";
  * Build a copy-ready WhatsApp summary from backend-provided balances and
  * settlements. It only formats values for display; it never adjusts amounts.
  */
-export function buildWhatsAppSummary(group: GroupState): string {
+export function buildWhatsAppSummary(
+  group: GroupState,
+  inviteUrl?: string | null,
+): string {
   const lines: string[] = [];
   lines.push(`*${group.name}* — Voice Splitter summary`);
   lines.push("");
@@ -35,6 +38,10 @@ export function buildWhatsAppSummary(group: GroupState): string {
   }
 
   lines.push("");
+  if (inviteUrl) {
+    lines.push(`Join the group: ${inviteUrl}`);
+    lines.push("");
+  }
   lines.push("_Splits calculated in integer paise by Voice Splitter._");
   return lines.join("\n");
 }
