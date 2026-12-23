@@ -1067,6 +1067,10 @@ def record_payment(
     if from_member.id == to_member.id:
         raise PaymentValidationError("payer and recipient must be different members")
 
+    # Serialize balance-dependent payment writes per group on PostgreSQL.
+    session.execute(
+        select(Group.id).where(Group.id == group.id).with_for_update()
+    ).scalar_one()
     balances, _existing_payments = _balances_with_payments(session, group)
     from_balance = balances[from_member.id]
     to_balance = balances[to_member.id]
@@ -1115,8 +1119,15 @@ def undo_payment(
     session: Session, group: Group, payment_id: str, *, user_id: str
 ) -> None:
     """Remove a recorded payment so its amount returns to outstanding balances."""
-    payment = session.get(SettlementPayment, payment_id)
-    if payment is None or payment.group_id != group.id:
+    payment = session.scalars(
+        select(SettlementPayment)
+        .where(
+            SettlementPayment.id == payment_id,
+            SettlementPayment.group_id == group.id,
+        )
+        .with_for_update()
+    ).first()
+    if payment is None:
         raise PaymentNotFoundError(
             f"payment {payment_id!r} was not found in this group"
         )
