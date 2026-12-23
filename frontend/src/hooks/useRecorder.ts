@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { inAppBrowserName } from "../lib/mic";
+
 export type RecorderState = "idle" | "requesting" | "recording";
 
 interface UseRecorderOptions {
@@ -41,9 +43,14 @@ function extensionForMime(mimeType: string): string {
 }
 
 function microphoneErrorMessage(error: unknown): string {
+  const app =
+    typeof navigator !== "undefined" ? inAppBrowserName(navigator.userAgent) : null;
   if (error instanceof DOMException) {
     if (error.name === "NotAllowedError" || error.name === "SecurityError") {
-      return "Microphone permission was denied. Allow mic access or use the transcript fallback.";
+      if (app) {
+        return `${app}'s in-app browser blocks the microphone. Open this page in Chrome or Safari, or use the transcript fallback.`;
+      }
+      return "Microphone permission was denied. Click the lock icon in the address bar, set Microphone to Allow, reload, then try again - or use the transcript fallback.";
     }
     if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
       return "No microphone was found on this device. Use the transcript fallback instead.";
@@ -116,6 +123,12 @@ export function useRecorder({
       return;
     }
 
+    if (typeof window !== "undefined" && !window.isSecureContext) {
+      onErrorRef.current(
+        "Microphone capture needs a secure connection (HTTPS). Use the transcript fallback instead.",
+      );
+      return;
+    }
     const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     if (!mediaDevices || typeof mediaDevices.getUserMedia !== "function") {
       onErrorRef.current(

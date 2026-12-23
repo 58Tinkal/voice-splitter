@@ -4,6 +4,7 @@ import type { VoiceAttempt, VoiceExpenseSubmission } from "../api/voice";
 import { useRecorder } from "../hooks/useRecorder";
 import { useVoiceSubmission } from "../hooks/useVoiceSubmission";
 import { formatSeconds, shortId } from "../lib/format";
+import { inAppBrowserName } from "../lib/mic";
 import type { GroupState } from "../types";
 import {
   AlertIcon,
@@ -39,6 +40,47 @@ export function VoicePanel({ group, onExpenseCreated }: VoicePanelProps) {
   const [tab, setTab] = useState<"voice" | "text">("voice");
   const [transcript, setTranscript] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const [micPermission, setMicPermission] = useState<PermissionState | "unknown">(
+    "unknown",
+  );
+
+  const inAppBrowser =
+    typeof navigator !== "undefined" ? inAppBrowserName(navigator.userAgent) : null;
+  const micBlocked = micPermission === "denied" || inAppBrowser !== null;
+
+  useEffect(() => {
+    // The Permissions API is unavailable in Safari: keep "unknown" and let the
+    // recorder error message guide the user instead.
+    if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+      return;
+    }
+    let active = true;
+    let status: PermissionStatus | null = null;
+    const onChange = () => {
+      if (active && status) {
+        setMicPermission(status.state);
+      }
+    };
+    navigator.permissions
+      .query({ name: "microphone" as PermissionName })
+      .then((result) => {
+        if (!active) {
+          return;
+        }
+        status = result;
+        setMicPermission(result.state);
+        result.onchange = onChange;
+      })
+      .catch(() => {
+        // Some browsers do not expose microphone permission state.
+      });
+    return () => {
+      active = false;
+      if (status) {
+        status.onchange = null;
+      }
+    };
+  }, []);
 
   const submission = useVoiceSubmission({
     groupId: group.id,
@@ -273,6 +315,27 @@ export function VoicePanel({ group, onExpenseCreated }: VoicePanelProps) {
 
         {tab === "voice" ? (
           <div className="mt-6 flex flex-col items-center rounded-3xl border border-ink/10 bg-gradient-to-b from-white/75 to-sea-50/50 px-4 py-7 text-center sm:py-8">
+            {micBlocked ? (
+              <div className="mb-5 w-full rounded-2xl border border-amber-300/70 bg-amber-50 px-4 py-3 text-left">
+                <p className="text-sm font-bold text-amber-950">
+                  {inAppBrowser
+                    ? `Microphone is blocked in ${inAppBrowser}`
+                    : "Microphone is blocked for this site"}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-amber-900/80">
+                  {inAppBrowser
+                    ? "In-app browsers usually block recording. Open this page in Chrome or Safari, or type the bill instead."
+                    : "Click the lock icon in the address bar, set Microphone to Allow, and reload. You can also type the bill instead."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setTab("text")}
+                  className="mt-2 text-xs font-bold text-amber-900 underline decoration-amber-400 underline-offset-4 transition hover:text-amber-950"
+                >
+                  Type the bill instead
+                </button>
+              </div>
+            ) : null}
             {isRecording ? (
               <div className="mb-4 flex h-8 items-end justify-center gap-1.5" aria-hidden="true">
                 {WAVE_HEIGHTS.map((height, index) => (
