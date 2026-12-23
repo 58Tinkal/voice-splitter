@@ -209,7 +209,7 @@ def test_mark_payment_paid_reduces_balances_and_resimplifies(client: TestClient)
             "to_member_id": rahul,
             "amount_paise": 100,
             "method": "upi",
-            "note": "not part of the contract",
+            "unexpected_field": "not part of the contract",
         },
     ):
         rejected = client.post(f"/api/groups/{group_id}/payments", json=bad_body)

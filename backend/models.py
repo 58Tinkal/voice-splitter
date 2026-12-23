@@ -118,6 +118,7 @@ class Member(Base):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     upi_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    aliases_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
@@ -138,6 +139,7 @@ class Expense(Base):
     tax_paise: Mapped[int] = mapped_column(Paise, nullable=False, default=0)
     fee_paise: Mapped[int] = mapped_column(Paise, nullable=False, default=0)
     discount_paise: Mapped[int] = mapped_column(Paise, nullable=False, default=0)
+    category: Mapped[str] = mapped_column(String(40), nullable=False, default="Other")
     payer_member_id: Mapped[str] = mapped_column(
         ForeignKey("members.id"), nullable=False, index=True
     )
@@ -277,6 +279,8 @@ class SettlementPayment(Base):
     )
     amount_paise: Mapped[int] = mapped_column(Paise, nullable=False)
     method: Mapped[str] = mapped_column(String(16), nullable=False, default="external")
+    upi_ref: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_by_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )

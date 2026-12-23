@@ -18,6 +18,7 @@ from typing import Any, Protocol
 import httpx
 from pydantic import ValidationError
 
+from backend.categories import classify_category
 from backend.config import Settings
 from backend.schemas import ParsedExpense, ParsedItem
 
@@ -454,6 +455,7 @@ class FallbackExpenseExtractor:
                 items=items,
                 is_correction=is_correction,
                 target_expense_id=target_expense_id,
+                category=classify_category(original, merchant),
             )
         except ValidationError as exc:
             raise UnsupportedTranscriptError(
