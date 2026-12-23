@@ -9,6 +9,11 @@ import {
   type VoiceAttemptInput,
   type VoiceExpenseSubmission,
 } from "../api/voice";
+import {
+  clearPendingAttempt,
+  loadPendingAttempt,
+  savePendingAttempt,
+} from "../lib/pending";
 
 interface UseVoiceSubmissionOptions {
   groupId: string;
@@ -30,11 +35,18 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
 
   useEffect(() => {
     groupIdRef.current = groupId;
-    if (!inFlightRef.current) {
-      setPendingAttempt(null);
-      setError(null);
-      setErrorTranscript(null);
+    if (inFlightRef.current) {
+      return;
     }
+    // Restore an unconfirmed transcript attempt after a reload.
+    const stored = loadPendingAttempt(groupId);
+    setPendingAttempt(stored);
+    setError(
+      stored
+        ? "A previous submission wasn't confirmed. Retry it with the same idempotency key."
+        : null,
+    );
+    setErrorTranscript(null);
   }, [groupId]);
 
   const send = useCallback(async (attempt: VoiceAttempt) => {
@@ -47,6 +59,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     setErrorTranscript(null);
     try {
       const submission = await submitVoiceAttempt(attempt);
+      clearPendingAttempt(attempt.groupId);
       if (groupIdRef.current === attempt.groupId) {
         setPendingAttempt(null);
         setError(null);
@@ -55,11 +68,13 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     } catch (caught) {
       if (groupIdRef.current === attempt.groupId) {
         if (isRetryableVoiceError(caught)) {
+          savePendingAttempt(attempt);
           setPendingAttempt(attempt);
           setError(
             `${getErrorMessage(caught)} Your ${attempt.kind === "audio" ? "recording" : "transcript"} is still here — retry with the same idempotency key.`,
           );
         } else {
+          clearPendingAttempt(attempt.groupId);
           setPendingAttempt(null);
           setError(getErrorMessage(caught));
           setErrorTranscript(caught instanceof ApiError ? caught.transcript ?? null : null);
@@ -70,6 +85,20 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
       setSending(false);
     }
   }, []);
+
+  useEffect(() => {
+    // Coming back online retries the queued attempt automatically. The stored
+    // idempotency key makes a duplicate submission impossible.
+    const handleOnline = () => {
+      if (pendingAttempt && !inFlightRef.current) {
+        void send(pendingAttempt);
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [pendingAttempt, send]);
 
   const submit = useCallback(
     (input: VoiceAttemptInput) => {
@@ -94,10 +123,13 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     if (inFlightRef.current) {
       return;
     }
+    if (pendingAttempt) {
+      clearPendingAttempt(pendingAttempt.groupId);
+    }
     setPendingAttempt(null);
     setError(null);
     setErrorTranscript(null);
-  }, []);
+  }, [pendingAttempt]);
 
   const clearError = useCallback(() => {
     setError(null);
