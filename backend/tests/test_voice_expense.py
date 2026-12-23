@@ -652,6 +652,81 @@ def test_tax_fee_and_discount_are_validated(client: TestClient):
     assert client.get(f"/api/groups/{group_id}").json()["expenses"] == []
 
 
+def test_multi_payer_expense_credits_each_payer(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+    parsed = ParsedExpense(
+        payer_name="Rahul",
+        participants=["Rahul", "Priya", "Aman"],
+        payers=[
+            {"name": "Rahul", "amount_paise": 80_000},
+            {"name": "Priya", "amount_paise": 40_000},
+        ],
+        items=[{"name": "dinner", "amount_paise": 120_000}],
+    )
+
+    response = client.post(
+        f"/api/groups/{group_id}/expenses",
+        json={"transcript": "Rahul paid 800 and Priya 400 for dinner.", "parsed": parsed.model_dump()},
+        headers={"Idempotency-Key": "multi-payer-key-1"},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert [
+        (row["name"], row["amount_paise"]) for row in body["expense"]["payers"]
+    ] == [("Rahul", 80_000), ("Priya", 40_000)]
+    assert {row["name"]: row["balance_paise"] for row in body["balances"]} == {
+        "Rahul": 40_000,
+        "Priya": 0,
+        "Aman": -40_000,
+    }
+    assert sum(row["balance_paise"] for row in body["balances"]) == 0
+
+    # The persisted group ledger uses the contributions too.
+    state = client.get(f"/api/groups/{group_id}").json()
+    assert {row["name"]: row["balance_paise"] for row in state["balances"]} == {
+        "Rahul": 40_000,
+        "Priya": 0,
+        "Aman": -40_000,
+    }
+
+
+def test_multi_payer_contributions_are_validated(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+    base = {
+        "payer_name": "Rahul",
+        "participants": ["Rahul", "Priya", "Aman"],
+        "items": [{"name": "dinner", "amount_paise": 120_000}],
+    }
+    cases = [
+        # Contributions must sum to the expense total.
+        [{"name": "Rahul", "amount_paise": 80_000}],
+        # The primary payer must appear in the contributions.
+        [
+            {"name": "Priya", "amount_paise": 60_000},
+            {"name": "Aman", "amount_paise": 60_000},
+        ],
+        # Duplicate contributors are rejected.
+        [
+            {"name": "Rahul", "amount_paise": 60_000},
+            {"name": "Rahul", "amount_paise": 60_000},
+        ],
+        # An unknown contributor is rejected.
+        [
+            {"name": "Ghost", "amount_paise": 120_000},
+        ],
+    ]
+
+    for index, payers in enumerate(cases):
+        parsed = ParsedExpense(**base, payers=payers)
+        response = client.post(
+            f"/api/groups/{group_id}/expenses",
+            json={"transcript": "Multi payer test.", "parsed": parsed.model_dump()},
+            headers={"Idempotency-Key": f"bad-multi-payer-{index}"},
+        )
+        assert response.status_code == 422, (payers, response.text)
+    assert client.get(f"/api/groups/{group_id}").json()["expenses"] == []
+
+
 def test_group_creation_validation(client: TestClient):
     duplicate = client.post(
         "/api/groups",

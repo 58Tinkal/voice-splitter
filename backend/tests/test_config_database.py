@@ -180,6 +180,7 @@ def test_init_db_creates_all_tables(tmp_path: Path):
         "idempotency_keys",
         "audit_logs",
         "settlement_payments",
+        "expense_payers",
     }
 
 

@@ -134,6 +134,20 @@ class ParsedItem(BaseModel):
         return self
 
 
+class ParsedPayer(BaseModel):
+    """One person's contribution when several people paid one bill."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr = Field(min_length=1, max_length=80)
+    amount_paise: StrictInt = Field(ge=0)
+
+    @field_validator("name")
+    @classmethod
+    def _clean_payer_name(cls, value: str) -> str:
+        return _clean_required_name(value, field="payer name")
+
+
 class ParsedExpense(BaseModel):
     """Structured intent extracted from a transcript.
 
@@ -169,6 +183,7 @@ class ParsedExpense(BaseModel):
     fee_paise: StrictInt = Field(default=0, ge=0)
     discount_paise: StrictInt = Field(default=0, ge=0)
     participants: list[StrictStr] = Field(min_length=1)
+    payers: list[ParsedPayer] | None = None
     exclusions: list[StrictStr] = Field(default_factory=list)
     items: list[ParsedItem] = Field(default_factory=list)
     is_correction: StrictBool = False
@@ -468,6 +483,12 @@ class ItemSplitOut(BaseModel):
     shares: dict[str, int]
 
 
+class PayerOut(BaseModel):
+    member_id: str
+    name: str
+    amount_paise: int
+
+
 class ExpenseOut(BaseModel):
     id: str
     group_id: str
@@ -478,6 +499,7 @@ class ExpenseOut(BaseModel):
     discount_paise: int = 0
     payer_id: str
     payer_name: str
+    payers: list[PayerOut] = Field(default_factory=list)
     version: int
     is_correction: bool
     corrects_expense_id: str | None

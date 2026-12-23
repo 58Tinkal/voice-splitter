@@ -167,7 +167,30 @@ class Expense(Base):
         cascade="all, delete-orphan",
         order_by="ExpenseItem.position",
     )
+    payers: Mapped[list["ExpensePayer"]] = relationship(
+        back_populates="expense",
+        cascade="all, delete-orphan",
+    )
     payer: Mapped[Member] = relationship(foreign_keys=[payer_member_id])
+
+
+class ExpensePayer(Base):
+    """One member's contribution to an expense (supports multi-payer bills).
+
+    ``Expense.payer_member_id`` stays the primary payer for backward
+    compatibility; these rows are the authoritative paid amounts when present.
+    """
+
+    __tablename__ = "expense_payers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    expense_id: Mapped[str] = mapped_column(
+        ForeignKey("expenses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    member_id: Mapped[str] = mapped_column(ForeignKey("members.id"), nullable=False, index=True)
+    amount_paise: Mapped[int] = mapped_column(Paise, nullable=False)
+
+    expense: Mapped[Expense] = relationship(back_populates="payers")
 
 
 class ExpenseItem(Base):

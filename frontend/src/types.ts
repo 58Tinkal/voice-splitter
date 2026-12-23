@@ -163,6 +163,7 @@ export interface ExpenseDetail {
   discount_paise?: number;
   payer_id: string;
   payer_name: string;
+  payers?: { member_id: string; name: string; amount_paise: number }[];
   version: number;
   is_correction: boolean;
   corrects_expense_id: string | null;

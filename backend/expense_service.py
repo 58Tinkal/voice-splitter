@@ -25,6 +25,7 @@ from backend.models import (
     AuditLog,
     Expense,
     ExpenseItem,
+    ExpensePayer,
     Group,
     GroupMembership,
     IdempotencyKey,
@@ -109,6 +110,7 @@ class PreparedExpense:
     shares_by_member_id: dict[str, int]
     balances_by_member_id: dict[str, int]
     parsed: ParsedExpense
+    payer_contributions: tuple[tuple[Member, int], ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -747,6 +749,20 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
 
     payer = _resolve_member(parsed.payer_name, members_by_key, field="payer_name")
 
+    payer_contributions: list[tuple[Member, int]] = []
+    if parsed.payers is not None:
+        if not parsed.payers:
+            raise ExpenseValidationError("payers must not be empty when provided")
+        seen_payers: set[str] = set()
+        for index, contribution in enumerate(parsed.payers):
+            contributor = _resolve_member(
+                contribution.name, members_by_key, field=f"payers[{index}].name"
+            )
+            if contributor.id in seen_payers:
+                raise ExpenseValidationError(f"payers lists {contributor.name!r} twice")
+            seen_payers.add(contributor.id)
+            payer_contributions.append((contributor, contribution.amount_paise))
+
     top_exclusions = _dedupe_members(
         [_resolve_member(name, members_by_key, field="exclusions") for name in parsed.exclusions]
     )
@@ -901,9 +917,24 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
     if total_paise <= 0:
         raise ExpenseValidationError("expense total must be greater than zero")
 
+    if parsed.payers is not None:
+        contributions_total = sum(amount for _, amount in payer_contributions)
+        if contributions_total != total_paise:
+            raise ExpenseValidationError(
+                f"payers sum to {contributions_total}, expected the expense "
+                f"total {total_paise}"
+            )
+        if payer.id not in {member.id for member, _ in payer_contributions}:
+            raise ExpenseValidationError(
+                f"payer_name {payer.name!r} must also appear in payers"
+            )
+    else:
+        payer_contributions = [(payer, total_paise)]
+
     # Every referenced member joins the splitter universe so payers who did not
     # consume anything still receive credit and the ledger balances to zero.
     universe_ids: set[str] = {member.id for member in participants} | {payer.id}
+    universe_ids.update(member.id for member, _ in payer_contributions)
     for meta in item_meta:
         universe_ids.add(meta["payer"].id)
     for parsed_item in parsed.items:
@@ -960,9 +991,13 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
             member_id = members_by_key[name_key(member_name)].id
             shares_by_id[member_id] += adjustment
             balances_by_id[member_id] -= adjustment
-        # The payer also paid the net adjustment (tax/fee) or received the
-        # discount, so their balance carries the other side.
-        balances_by_id[payer.id] += net_adjustment
+        # The payers also paid the net adjustment (tax/fee) or received the
+        # discount, so the other side is distributed by contribution.
+        payer_weights = {member.name: amount for member, amount in payer_contributions}
+        for member_name, adjustment in prorate_paise(
+            payer_weights, net_adjustment, rotation=len(splitter_items)
+        ).items():
+            balances_by_id[members_by_key[name_key(member_name)].id] += adjustment
 
     if sum(shares_by_id.values()) != total_paise:  # pragma: no cover - invariant
         raise AssertionError("split shares must reconcile to total_paise")
@@ -978,6 +1013,7 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
         shares_by_member_id=shares_by_id,
         balances_by_member_id=balances_by_id,
         parsed=parsed,
+        payer_contributions=tuple(payer_contributions),
     )
 
 
@@ -1017,6 +1053,10 @@ def _expense_snapshot(expense: Expense, members_by_id: dict[str, Member]) -> dic
         "created_by_user_id": expense.created_by_user_id,
         "deleted_at": _iso_utc(expense.deleted_at) if expense.deleted_at else None,
         "shares": json.loads(expense.shares_json),
+        "payers": [
+            {"member_id": row.member_id, "amount_paise": row.amount_paise}
+            for row in expense.payers
+        ],
         "items": items,
     }
 
@@ -1155,6 +1195,8 @@ def persist_expense(
                 ),
             )
         )
+    for member, amount in prepared.payer_contributions:
+        expense.payers.append(ExpensePayer(member_id=member.id, amount_paise=amount))
     session.add(expense)
     session.flush()
 
@@ -1236,7 +1278,12 @@ def _expense_balances(session: Session, group: Group) -> dict[str, int]:
     paid: dict[str, int] = {member.id: 0 for member in members}
     owed: dict[str, int] = {member.id: 0 for member in members}
     for expense in active_expenses:
-        paid[expense.payer_member_id] += expense.total_paise
+        if expense.payers:
+            for contribution in expense.payers:
+                paid[contribution.member_id] += contribution.amount_paise
+        else:
+            # Expenses created before multi-payer support have no payer rows.
+            paid[expense.payer_member_id] += expense.total_paise
         shares = json.loads(expense.shares_json)
         for member_id, amount in shares.items():
             owed[member_id] += amount
@@ -1536,6 +1583,10 @@ def build_voice_expense_response(
             "discount_paise": expense.discount_paise,
             "payer_id": prepared.payer.id,
             "payer_name": prepared.payer.name,
+            "payers": [
+                {"member_id": member.id, "name": member.name, "amount_paise": amount}
+                for member, amount in prepared.payer_contributions
+            ],
             "version": expense.version,
             "is_correction": expense.is_correction,
             "corrects_expense_id": expense.corrects_expense_id,

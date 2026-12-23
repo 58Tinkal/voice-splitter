@@ -164,6 +164,9 @@ Rules:
   a percentage; if only a percentage was spoken, leave them 0.
 - participants: names of people sharing the expense. Include the payer when the
   payer also shares. exclusions: people excluded from the whole bill.
+- payers: only when several people paid ("Tinkal paid 800 and Sanskar 400").
+  Keep payer_name as the first payer and list every contributor with their
+  amount_paise; the amounts must sum to total_paise. NEVER compute the amounts.
 - items: each spoken item with its explicitly spoken amount_paise.
   items[].excluded: people excluded only from that item ("Aman didn't have beer").
   items[].payer_override: only when someone other than payer_name paid for that
