@@ -10,7 +10,8 @@ import { EditExpenseDialog } from "./components/EditExpenseDialog";
 import { EditUpiDialog } from "./components/EditUpiDialog";
 import { ExpenseList } from "./components/ExpenseList";
 import { GroupSetup } from "./components/GroupSetup";
-import { MarkPaidDialog } from "./components/MarkPaidDialog";
+import { MarkPaidDialog, type PaymentConfirmation } from "./components/MarkPaidDialog";
+import { NetAcrossGroups } from "./components/NetAcrossGroups";
 import { ProfileMenu } from "./components/ProfileMenu";
 import {
   AlertIcon,
@@ -45,7 +46,7 @@ import type {
   GroupCreatePayload,
   GroupState,
   Member,
-  PaymentMethod,
+  MyBalances,
   Settlement,
   SettlementPayment,
   ToastState,
@@ -197,6 +198,8 @@ export default function App() {
   const [deletingExpense, setDeletingExpense] = useState<ExpenseSummary | null>(null);
   const [markingPaid, setMarkingPaid] = useState<Settlement | null>(null);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [netSummary, setNetSummary] = useState<MyBalances | null>(null);
+  const [netLoading, setNetLoading] = useState(false);
 
   const groupRequestRef = useRef(0);
   const groupEtagRef = useRef<string | null>(null);
@@ -250,6 +253,31 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const refreshNetSummary = useCallback(async () => {
+    setNetLoading(true);
+    try {
+      setNetSummary(await api.myBalances());
+    } catch {
+      // Best effort: keep the last known summary and let a retry refresh it.
+    } finally {
+      setNetLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setNetSummary(null);
+      return;
+    }
+    void refreshNetSummary();
+  }, [
+    currentUser,
+    group?.id,
+    group?.payments.length,
+    group?.expenses.length,
+    refreshNetSummary,
+  ]);
 
   const refreshGroup = useCallback(
     async (groupId: string, options?: { silent?: boolean }): Promise<GroupState | null> => {
@@ -717,7 +745,7 @@ export default function App() {
   );
 
   const handleConfirmPayment = useCallback(
-    async (method: PaymentMethod) => {
+    async (input: PaymentConfirmation) => {
       if (!group || !markingPaid) {
         return;
       }
@@ -725,8 +753,10 @@ export default function App() {
       const state = await api.recordPayment(groupId, {
         from_member_id: markingPaid.from_member_id,
         to_member_id: markingPaid.to_member_id,
-        amount_paise: markingPaid.amount_paise,
-        method,
+        amount_paise: input.amountPaise,
+        method: input.method,
+        upi_ref: input.upiRef,
+        note: input.note,
       });
       setMarkingPaid(null);
       applyGroupState(state);
@@ -897,6 +927,12 @@ export default function App() {
                 savedGroups={savedGroups}
                 onSelectGroup={handleSelectGroup}
                 onCopyInvite={() => void handleCopyInvite()}
+              />
+
+              <NetAcrossGroups
+                summary={netSummary}
+                loading={netLoading}
+                onRefresh={() => void refreshNetSummary()}
               />
 
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)] lg:items-start">

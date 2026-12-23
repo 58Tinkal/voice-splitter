@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatPaise, formatSignedPaise } from "./money";
+import { formatPaise, formatSignedPaise, parseRupeesToPaise } from "./money";
 
 describe("formatPaise", () => {
   it("formats integer paise with exact two-digit paise", () => {
@@ -33,5 +33,25 @@ describe("formatSignedPaise", () => {
     expect(formatSignedPaise(-45_000)).toBe("-₹450.00");
     expect(formatSignedPaise(0)).toBe("₹0.00");
     expect(formatSignedPaise(1)).toBe("+₹0.01");
+  });
+});
+
+describe("parseRupeesToPaise", () => {
+  it("converts typed rupee amounts to exact integer paise", () => {
+    expect(parseRupeesToPaise("350")).toBe(35_000);
+    expect(parseRupeesToPaise("350.5")).toBe(35_050);
+    expect(parseRupeesToPaise("350.05")).toBe(35_005);
+    expect(parseRupeesToPaise("₹1,200.50")).toBe(120_050);
+    expect(parseRupeesToPaise(" 0.01 ")).toBe(1);
+    expect(parseRupeesToPaise("0")).toBe(0);
+  });
+
+  it("rejects malformed or negative amounts instead of guessing", () => {
+    expect(parseRupeesToPaise("")).toBeNull();
+    expect(parseRupeesToPaise("abc")).toBeNull();
+    expect(parseRupeesToPaise("-5")).toBeNull();
+    expect(parseRupeesToPaise("1.234")).toBeNull();
+    expect(parseRupeesToPaise(".5")).toBeNull();
+    expect(parseRupeesToPaise("1e3")).toBeNull();
   });
 });

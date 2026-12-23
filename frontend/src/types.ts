@@ -35,6 +35,7 @@ export interface Member {
   name: string;
   upi_id: string | null;
   user_id: string | null;
+  aliases?: string[];
 }
 
 export interface MemberSuggestion {
@@ -133,6 +134,8 @@ export interface SettlementPayment {
   amount_paise: number;
   amount_rupees: string;
   method: PaymentMethod;
+  upi_ref?: string | null;
+  note?: string | null;
   created_by_user_id: string | null;
   created_by_name: string | null;
   created_at: string;
@@ -143,6 +146,34 @@ export interface PaymentCreatePayload {
   to_member_id: string;
   amount_paise: number;
   method: PaymentMethod;
+  upi_ref?: string | null;
+  note?: string | null;
+}
+
+export interface CategoryTotal {
+  category: string;
+  total_paise: number;
+}
+
+export interface GroupNet {
+  group_id: string;
+  group_name: string;
+  member_name: string | null;
+  net_paise: number;
+}
+
+export interface PairwiseNet {
+  user_id: string;
+  name: string;
+  net_paise: number;
+}
+
+export interface MyBalances {
+  groups: GroupNet[];
+  total_owed_to_me_paise: number;
+  total_i_owe_paise: number;
+  net_paise: number;
+  pairwise_suggestions: PairwiseNet[];
 }
 
 export interface ItemSplit {
@@ -193,6 +224,7 @@ export interface ExpenseSummary {
   superseded_by_id: string | null;
   is_active: boolean;
   transcript: string;
+  category?: string;
   created_by_user_id: string | null;
   deleted_at: string | null;
   created_at: string;
@@ -205,6 +237,7 @@ export interface GroupState {
   balances: Balance[];
   settlements: Settlement[];
   payments: SettlementPayment[];
+  category_totals?: CategoryTotal[];
   expenses: ExpenseSummary[];
 }
 
