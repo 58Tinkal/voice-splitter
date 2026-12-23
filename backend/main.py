@@ -62,7 +62,7 @@ from starlette.datastructures import UploadFile
 
 from backend import auth
 from backend import expense_service as service
-from backend import rate_limit
+from backend import ledger_export, rate_limit
 from backend.config import Settings
 from backend.database import init_db, make_engine, make_session_factory
 from backend.models import User
@@ -479,6 +479,22 @@ def create_app(
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
         return service.build_group_audit(session, group)
+
+    @app.get("/api/groups/{group_id}/export.csv")
+    def export_group_csv(
+        group_id: str,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> Response:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        content = ledger_export.build_group_csv(session, group)
+        filename = f"voice-splitter-{group.id[:8]}.csv"
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.post("/api/voice-expense", response_model=VoiceExpenseResponse, status_code=201)
     async def create_voice_expense(

@@ -15,6 +15,7 @@ import {
   ArrowUpRightIcon,
   CheckIcon,
   CopyIcon,
+  DownloadIcon,
   RefreshIcon,
   UsersIcon,
 } from "./Icons";
@@ -314,6 +315,15 @@ export function BalancesPanel({
             </>
           )}
         </button>
+
+        <a
+          href={`/api/groups/${encodeURIComponent(group.id)}/export.csv`}
+          download
+          className="btn-secondary w-full"
+        >
+          <DownloadIcon className="h-4 w-4" />
+          Download CSV statement
+        </a>
       </div>
     </section>
   );
