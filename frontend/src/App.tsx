@@ -199,6 +199,7 @@ export default function App() {
   const [editingMember, setEditingMember] = useState<Member | null>(null);
 
   const groupRequestRef = useRef(0);
+  const groupEtagRef = useRef<string | null>(null);
   const toastIdRef = useRef(0);
   const currentUserRef = useRef<User | null>(null);
   const initialLoadDoneRef = useRef(false);
@@ -308,6 +309,46 @@ export default function App() {
       clearInviteFromUrl();
     }
   }, []);
+
+  const syncGroupId = group?.id ?? null;
+  useEffect(() => {
+    // Background sync: poll the open group with its ETag so other members'
+    // expenses, edits, and completed payments appear without a manual refresh.
+    groupEtagRef.current = null;
+    if (!syncGroupId) {
+      return;
+    }
+    let active = true;
+    let timer: number | null = null;
+    const poll = async () => {
+      if (document.visibilityState === "visible") {
+        try {
+          const result = await api.pollGroup(syncGroupId, groupEtagRef.current);
+          if (!active) {
+            return;
+          }
+          if (result.etag) {
+            groupEtagRef.current = result.etag;
+          }
+          if (!result.notModified && result.state) {
+            applyGroupState(result.state);
+          }
+        } catch {
+          // Background sync is best-effort; the manual refresh still works.
+        }
+      }
+      if (active) {
+        timer = window.setTimeout(poll, 15_000);
+      }
+    };
+    timer = window.setTimeout(poll, 15_000);
+    return () => {
+      active = false;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [applyGroupState, syncGroupId]);
 
   useEffect(() => {
     let active = true;

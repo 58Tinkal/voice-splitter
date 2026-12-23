@@ -727,6 +727,29 @@ def test_multi_payer_contributions_are_validated(client: TestClient):
     assert client.get(f"/api/groups/{group_id}").json()["expenses"] == []
 
 
+def test_group_state_returns_etag_and_revalidates(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+
+    first = client.get(f"/api/groups/{group_id}")
+    assert first.status_code == 200
+    etag = first.headers["etag"]
+    assert etag.startswith('"') and etag.endswith('"')
+
+    cached = client.get(f"/api/groups/{group_id}", headers={"If-None-Match": etag})
+    assert cached.status_code == 304
+    assert cached.content == b""
+    assert cached.headers["etag"] == etag
+
+    created = post_transcript(
+        client, group_id, HINGLISH_BILL_TRANSCRIPT, "etag-bill-1"
+    )
+    assert created.status_code == 201, created.text
+
+    changed = client.get(f"/api/groups/{group_id}", headers={"If-None-Match": etag})
+    assert changed.status_code == 200
+    assert changed.headers["etag"] != etag
+
+
 def test_group_creation_validation(client: TestClient):
     duplicate = client.post(
         "/api/groups",

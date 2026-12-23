@@ -213,6 +213,24 @@ export const api = {
     return data;
   },
 
+  async pollGroup(
+    groupId: string,
+    etag: string | null,
+  ): Promise<{ notModified: boolean; state?: GroupState; etag: string | null }> {
+    try {
+      const { data, response } = await requestJson<GroupState>(
+        `/api/groups/${encodeURIComponent(groupId)}`,
+        etag ? { headers: { "If-None-Match": etag } } : undefined,
+      );
+      return { notModified: false, state: data, etag: response.headers.get("ETag") };
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 304) {
+        return { notModified: true, etag };
+      }
+      throw caught;
+    }
+  },
+
   async updateMember(
     groupId: string,
     memberId: string,

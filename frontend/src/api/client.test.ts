@@ -344,4 +344,37 @@ describe("api client auth and ownership endpoints", () => {
     expect(init.body).toBeInstanceOf(FormData);
     expect((init.body as FormData).get("group_id")).toBe("group-1");
   });
+
+  it("polls group state with an ETag and treats 304 as unchanged", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const unchanged = await api.pollGroup("group-1", '"abc"');
+    expect(unchanged).toEqual({ notModified: true, etag: '"abc"' });
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1");
+    expect((init.headers as Record<string, string>)["If-None-Match"]).toBe('"abc"');
+
+    const groupState: GroupState = {
+      id: "group-1",
+      name: "Trip",
+      members: [],
+      balances: [],
+      settlements: [],
+      payments: [],
+      expenses: [],
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(groupState), {
+        status: 200,
+        headers: { ETag: '"def"' },
+      }),
+    );
+    const changed = await api.pollGroup("group-1", '"abc"');
+    expect(changed).toEqual({
+      notModified: false,
+      state: groupState,
+      etag: '"def"',
+    });
+  });
 });

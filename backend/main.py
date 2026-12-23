@@ -201,6 +201,14 @@ def _log_voice_request(
     )
 
 
+def _state_etag(state: dict) -> str:
+    """Strong ETag over a canonical serialization of the group state."""
+    raw = json.dumps(
+        state, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    return '"' + hashlib.sha256(raw.encode("utf-8")).hexdigest() + '"'
+
+
 async def _parse_voice_request(
     request: Request,
 ) -> tuple[str | None, str | None, bytes | None, str | None, str | None]:
@@ -437,12 +445,17 @@ def create_app(
     @app.get("/api/groups/{group_id}", response_model=GroupStateResponse)
     def get_group(
         group_id: str,
+        request: Request,
         session: Session = Depends(_get_session),
         current_user: User = Depends(_get_current_user),
-    ) -> dict:
+    ) -> Response:
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
-        return service.build_group_state(session, group)
+        state = service.build_group_state(session, group)
+        etag = _state_etag(state)
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return JSONResponse(content=state, headers={"ETag": etag})
 
     @app.patch(
         "/api/groups/{group_id}/members/{member_id}",

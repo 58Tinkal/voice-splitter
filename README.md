@@ -72,12 +72,15 @@ The flow for `POST /api/voice-expense`:
 4. Backend validation resolves names against group members and converts raw
    rupee amounts to exact integer paise.
 5. `backend/splitter.py` performs all arithmetic deterministically:
-   - equal or per-item splits with exact exclusions and optional per-item payer
-     overrides;
-   - remainder paise distributed with `divmod` and rotated lexicographic order;
-   - balances as `paid - owed` (always summing to zero);
-   - minimum-transfer debt simplification via exact bitmask DP (up to 16
-     non-zero balances) with deterministic greedy fallback above that.
+    - equal or per-item splits with exact exclusions and optional per-item payer
+      overrides;
+    - exact shares, relative weights, or percentages per item;
+    - proportional tax / fee / discount proration across shares;
+    - remainder paise distributed with `divmod` and rotated lexicographic order;
+    - balances as `paid - owed` (always summing to zero), supporting multiple
+      payer contributions per bill;
+    - minimum-transfer debt simplification via exact bitmask DP (up to 16
+      non-zero balances) with deterministic greedy fallback above that.
 6. The expense, item breakdown, shares, audit log, and idempotency record are
    committed atomically. Retrying the same request/key replays the stored
    result; reusing a key for a different payload returns `409`.
@@ -123,6 +126,14 @@ never computes money amounts.
 - The group owner or the person who recorded a payment can undo it
   (`DELETE /api/groups/{id}/payments/{payment_id}`); both actions are written to
   `audit_logs`.
+- **Share balances** uses the native share sheet (`navigator.share`) with
+  clipboard and `wa.me` fallbacks, including the group invite URL.
+- The open group is polled with `If-None-Match`/`ETag`, so other members' new
+  expenses, edits, and completed payments appear automatically (`304` when
+  nothing changed).
+- **Download CSV statement** exports the full ledger (expense versions,
+  active shares, completed settlements, audit entries) with formula-injection
+  escaping.
 
 ### 6. Frontend experience
 
@@ -182,8 +193,9 @@ voice-splitter/
 | `POST` | `/api/groups` | Create a group and its members |
 | `POST` | `/api/groups/{group_id}/join` | Idempotently join via invite link |
 | `PATCH` | `/api/groups/{group_id}/members/{member_id}` | Add/edit/clear a member's UPI ID |
-| `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, payments, expenses |
+| `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, payments, expenses (ETag) |
 | `GET` | `/api/groups/{group_id}/audit` | Expense/audit history |
+| `GET` | `/api/groups/{group_id}/export.csv` | Full ledger CSV download |
 | `POST` | `/api/voice-expense` | Transcribe/extract/split/persist a bill |
 | `POST` | `/api/transcribe` | Audio-only transcription for spoken clarification answers |
 | `POST` | `/api/groups/{group_id}/expenses` | Save a clarification patch as a new expense (idempotent) |
@@ -212,6 +224,7 @@ The backend auto-creates tables and applies additive migrations on startup
 - `members` — bill-participant names/UPI IDs inside a group, optionally linked to a user
 - `expenses` — active/corrected/deleted bill versions and metadata
 - `expense_items` — per-item amounts, payers, participants, exclusions, shares
+- `expense_payers` — each member's paid contribution (multi-payer bills)
 - `idempotency_keys` — stored response per request key
 - `settlement_payments` — completed transfers (payer, recipient, integer paise, UPI/external, recorder)
 - `audit_logs` — immutable create/edit/delete/payment snapshots
