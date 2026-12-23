@@ -44,7 +44,13 @@ class UnsupportedTranscriptError(VoiceError):
 
 class Transcriber(Protocol):
     def transcribe(
-        self, audio: bytes, filename: str = "audio.webm", content_type: str | None = None
+        self,
+        audio: bytes,
+        filename: str = "audio.webm",
+        content_type: str | None = None,
+        *,
+        prompt: str | None = None,
+        language: str | None = None,
     ) -> str: ...
 
 
@@ -69,16 +75,24 @@ class GroqWhisperTranscriber:
         model: str = "whisper-large-v3",
         base_url: str = "https://api.groq.com/openai/v1",
         timeout: float = 60.0,
+        language: str | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.language = language
         self._transport = transport
 
     def transcribe(
-        self, audio: bytes, filename: str = "audio.webm", content_type: str | None = None
+        self,
+        audio: bytes,
+        filename: str = "audio.webm",
+        content_type: str | None = None,
+        *,
+        prompt: str | None = None,
+        language: str | None = None,
     ) -> str:
         if not self.api_key:
             raise VoiceConfigurationError(
@@ -92,7 +106,14 @@ class GroqWhisperTranscriber:
         files = {
             "file": (filename or "audio.webm", audio, content_type or "application/octet-stream")
         }
-        data = {"model": self.model, "response_format": "json"}
+        data = {"model": self.model, "response_format": "json", "temperature": "0"}
+        if prompt:
+            # Whisper uses this as context: member names and bill vocabulary
+            # are spelled consistently instead of being guessed.
+            data["prompt"] = prompt
+        effective_language = language or self.language
+        if effective_language:
+            data["language"] = effective_language
 
         try:
             with httpx.Client(
@@ -608,6 +629,7 @@ def build_transcriber(settings: Settings) -> Transcriber:
         api_key=settings.groq_api_key,
         model=settings.groq_whisper_model,
         base_url=settings.groq_base_url,
+        language=settings.whisper_language,
     )
 
 

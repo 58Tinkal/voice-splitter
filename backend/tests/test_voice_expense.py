@@ -316,11 +316,19 @@ class _FakeTranscriber:
     def __init__(self, transcript: str) -> None:
         self.transcript = transcript
         self.calls: list[tuple[bytes, str, str | None]] = []
+        self.prompts: list[str | None] = []
 
     def transcribe(
-        self, audio: bytes, filename: str = "audio.webm", content_type: str | None = None
+        self,
+        audio: bytes,
+        filename: str = "audio.webm",
+        content_type: str | None = None,
+        *,
+        prompt: str | None = None,
+        language: str | None = None,
     ) -> str:
         self.calls.append((audio, filename, content_type))
+        self.prompts.append(prompt)
         return self.transcript
 
 
@@ -361,6 +369,8 @@ def test_audio_upload_is_transcribed_once_and_replayed_idempotently(tmp_path: Pa
         }
         assert len(fake_transcriber.calls) == 1
         assert fake_transcriber.calls[0] == (audio_bytes, "bill.webm", "audio/webm")
+        assert fake_transcriber.prompts[0] is not None
+        assert "Rahul" in fake_transcriber.prompts[0]
 
         # Idempotent audio retry: same bytes + same key -> replay, no second call.
         replay = client.post(

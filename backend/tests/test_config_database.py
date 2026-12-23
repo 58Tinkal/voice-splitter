@@ -18,6 +18,7 @@ def _clear_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "GROQ_API_KEY",
         "GROQ_WHISPER_MODEL",
         "GROQ_BASE_URL",
+        "WHISPER_LANGUAGE",
         "GEMINI_API_KEY",
         "OPENAI_API_KEY",
         "EXTRACTOR_API_KEY",

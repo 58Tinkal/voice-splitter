@@ -11,6 +11,13 @@ interface UseRecorderOptions {
 }
 
 const MAX_RECORDING_SECONDS = 60;
+const MIN_RECORDING_MS = 500;
+const AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  channelCount: 1,
+  noiseSuppression: true,
+  echoCancellation: false,
+  autoGainControl: true,
+};
 const MIME_CANDIDATES = [
   "audio/webm;codecs=opus",
   "audio/webm",
@@ -149,7 +156,7 @@ export function useRecorder({
     setElapsedSeconds(0);
 
     try {
-      const stream = await mediaDevices.getUserMedia({ audio: true });
+      const stream = await mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS });
       if (!pressActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
         startingRef.current = false;
@@ -197,6 +204,7 @@ export function useRecorder({
         chunksRef.current = [];
         const type = recorder.mimeType || mimeType || "audio/webm";
         const blob = new Blob(chunks, { type });
+        const durationMs = Date.now() - startedAtRef.current;
 
         clearTimer();
         stopTracks();
@@ -205,10 +213,12 @@ export function useRecorder({
         setState("idle");
         setElapsedSeconds(0);
 
-        if (blob.size > 0) {
-          onReadyRef.current(blob, `voice-bill.${extensionForMime(type)}`);
-        } else {
+        if (blob.size === 0) {
           onErrorRef.current("That recording was empty. Hold the button and speak a little longer.");
+        } else if (durationMs < MIN_RECORDING_MS) {
+          onErrorRef.current("That recording was too short. Hold the button and speak your bill.");
+        } else {
+          onReadyRef.current(blob, `voice-bill.${extensionForMime(type)}`);
         }
       };
 

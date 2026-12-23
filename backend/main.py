@@ -485,6 +485,7 @@ def create_app(
                     audio_bytes,
                     audio_filename or "audio.webm",
                     audio_content_type,
+                    prompt=service.build_whisper_prompt(member_names),
                 )
             )
             transcript = (transcribed or "").strip()

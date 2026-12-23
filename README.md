@@ -226,6 +226,7 @@ credentials.
 | `DATABASE_URL` | Supabase PostgreSQL pooler URL (recommended) or SQLite fallback, e.g. `sqlite:///./voice_splitter.db` |
 | `GROQ_API_KEY` | Groq API key for Whisper audio transcription |
 | `GROQ_WHISPER_MODEL` | Whisper model name (default `whisper-large-v3`) |
+| `WHISPER_LANGUAGE` | Optional ISO language hint (e.g. `hi`); unset auto-detects, which usually handles Hinglish best |
 | `GROQ_BASE_URL` | Optional Groq-compatible base URL |
 | `VOICE_EXTRACTOR_MODE` | `auto` (default), `llm`, or `mock` (deterministic offline parser) |
 | `EXTRACTOR_API_KEY` | API key for the OpenAI-compatible extractor (or use `GEMINI_API_KEY` / `OPENAI_API_KEY`) |

@@ -79,6 +79,7 @@ class Settings:
     groq_api_key: str | None = None
     groq_whisper_model: str = "whisper-large-v3"
     groq_base_url: str = GROQ_BASE_URL
+    whisper_language: str | None = None
     extractor_mode: str = "auto"
     extractor_api_key: str | None = None
     extractor_base_url: str | None = None
@@ -117,6 +118,7 @@ class Settings:
                 _env_value("GROQ_WHISPER_MODEL", file_values) or "whisper-large-v3"
             ),
             groq_base_url=_env_value("GROQ_BASE_URL", file_values) or GROQ_BASE_URL,
+            whisper_language=_env_value("WHISPER_LANGUAGE", file_values),
             extractor_mode=mode,
             extractor_api_key=api_key,
             extractor_base_url=base_url,

@@ -8,7 +8,13 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from backend.expense_service import build_upi_link, format_paise_as_rupees
+from backend.expense_service import (
+    ExpenseValidationError,
+    build_upi_link,
+    format_paise_as_rupees,
+    prepare_expense,
+)
+from backend.models import Group, Member
 from backend.schemas import ParsedExpense, ParsedItem
 from backend.voice import (
     ExtractionError,
@@ -118,7 +124,13 @@ def test_groq_transcriber_sends_whisper_large_v3_request():
         base_url="https://api.groq.com/openai/v1",
         transport=httpx.MockTransport(handler),
     )
-    text = transcriber.transcribe(b"RIFF-audio-bytes", filename="bill.webm", content_type="audio/webm")
+    text = transcriber.transcribe(
+        b"RIFF-audio-bytes",
+        filename="bill.webm",
+        content_type="audio/webm",
+        prompt="Group members: Rahul, Priya.",
+        language="hi",
+    )
 
     assert text == "Rahul ne 100 rupees diye"
     assert captured["method"] == "POST"
@@ -131,6 +143,31 @@ def test_groq_transcriber_sends_whisper_large_v3_request():
     assert b"whisper-large-v3" in body
     assert b'filename="bill.webm"' in body
     assert b"RIFF-audio-bytes" in body
+    assert b'name="prompt"' in body
+    assert b"Group members: Rahul, Priya." in body
+    assert b'name="language"' in body
+    assert b'name="temperature"' in body
+    assert b"\r\nhi\r\n" in body
+
+
+def test_unknown_member_error_suggests_close_group_member_names():
+    group = Group(name="Trip")
+    group.members = [
+        Member(name="Rahul", name_key="rahul", sort_order=0),
+        Member(name="Priya", name_key="priya", sort_order=1),
+    ]
+    parsed = ParsedExpense(
+        payer_name="Rahul",
+        participants=["Rahul", "Prya"],
+        total_paise=10_000,
+    )
+
+    with pytest.raises(ExpenseValidationError) as exc_info:
+        prepare_expense(group, parsed)
+
+    message = str(exc_info.value)
+    assert "unknown member 'Prya' in participants" in message
+    assert "Did you mean: Priya" in message
 
 
 def test_groq_transcriber_configuration_and_provider_errors():

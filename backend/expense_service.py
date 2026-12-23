@@ -12,6 +12,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from difflib import get_close_matches
 from typing import Any
 from urllib.parse import quote
 
@@ -121,6 +122,24 @@ def normalize_name(name: str) -> str:
 
 def name_key(name: str) -> str:
     return normalize_name(name).casefold()
+
+
+def build_whisper_prompt(member_names: Sequence[str]) -> str:
+    """Short Hinglish/bill context that biases Whisper toward correct names.
+
+    Whisper treats this as the preceding text, so exact member names and
+    domain words are spelled consistently instead of being guessed.
+    """
+    names = ", ".join(
+        dict.fromkeys(name for name in (normalize_name(n) for n in member_names) if name)
+    )
+    prompt = (
+        "Voice Splitter: a Hinglish bill. The speaker says who paid, item names "
+        "and rupee amounts."
+    )
+    if names:
+        prompt += f" Group members: {names}."
+    return prompt + " Words: rupees, kitna, share karenge, exclude karo, kharcha."
 
 
 def _json_dumps(value: Any) -> str:
@@ -456,9 +475,16 @@ def _resolve_member(
 ) -> Member:
     member = members_by_key.get(name_key(raw_name))
     if member is None:
-        known = ", ".join(sorted(m.name for m in members_by_key.values()))
+        known_members = sorted(members_by_key.values(), key=lambda m: m.name)
+        known = ", ".join(m.name for m in known_members)
+        suggestions = get_close_matches(
+            normalize_name(raw_name), [m.name for m in known_members], n=3, cutoff=0.6
+        )
+        hint = (
+            f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+        )
         raise ExpenseValidationError(
-            f"unknown member {raw_name!r} in {field}; group members are: {known}"
+            f"unknown member {raw_name!r} in {field}; group members are: {known}.{hint}"
         )
     return member
 
