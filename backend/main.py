@@ -26,6 +26,10 @@ Endpoints
 * ``DELETE /api/groups/{group_id}/expenses/{expense_id}`` – creator-only soft
   delete that removes the bill from active balances while preserving audit
   history.
+* ``POST /api/groups/{group_id}/payments`` – record a completed settlement
+  payment (UPI or external) and re-simplify the remaining transfers.
+* ``DELETE /api/groups/{group_id}/payments/{payment_id}`` – owner/recorder-only
+  undo for a completed settlement payment.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ from backend.schemas import (
     GroupCreate,
     GroupOut,
     GroupStateResponse,
+    PaymentCreate,
     SuggestionOut,
     UserOut,
     VoiceExpenseResponse,
@@ -192,6 +197,10 @@ def _register_exception_handlers(app: FastAPI) -> None:
         (service.ExpenseForbiddenError, 403),
         (service.ExpenseConflictError, 409),
         (service.ExpenseValidationError, 422),
+        (service.PaymentNotFoundError, 404),
+        (service.PaymentForbiddenError, 403),
+        (service.PaymentConflictError, 409),
+        (service.PaymentValidationError, 422),
         (service.IdempotencyConflictError, 409),
         (VoiceConfigurationError, 503),
         (VoiceProviderError, 502),
@@ -562,6 +571,55 @@ def create_app(
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
         service.delete_expense(session, group, expense_id, user_id=current_user.id)
+        return service.build_group_state(session, group)
+
+    @app.post(
+        "/api/groups/{group_id}/payments",
+        response_model=GroupStateResponse,
+        status_code=201,
+    )
+    def record_payment(
+        group_id: str,
+        payload: PaymentCreate,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        try:
+            service.record_payment(
+                session,
+                group,
+                from_member_id=payload.from_member_id,
+                to_member_id=payload.to_member_id,
+                amount_paise=payload.amount_paise,
+                method=payload.method,
+                user_id=current_user.id,
+            )
+        except Exception:
+            session.rollback()
+            raise
+        return service.build_group_state(session, group)
+
+    @app.delete(
+        "/api/groups/{group_id}/payments/{payment_id}",
+        response_model=GroupStateResponse,
+    )
+    def undo_payment(
+        group_id: str,
+        payment_id: str,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        try:
+            service.undo_payment(
+                session, group, payment_id, user_id=current_user.id
+            )
+        except Exception:
+            session.rollback()
+            raise
         return service.build_group_state(session, group)
 
     @app.api_route(

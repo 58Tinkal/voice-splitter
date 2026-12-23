@@ -293,6 +293,32 @@ class ExpenseUpdate(BaseModel):
         return cleaned
 
 
+class PaymentCreate(BaseModel):
+    """A completed settlement payment recorded against outstanding balances."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_member_id: StrictStr = Field(min_length=1, max_length=36)
+    to_member_id: StrictStr = Field(min_length=1, max_length=36)
+    amount_paise: StrictInt = Field(gt=0)
+    method: StrictStr = Field(default="external", max_length=16)
+
+    @field_validator("from_member_id", "to_member_id")
+    @classmethod
+    def _clean_member_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("member id must not be empty")
+        return cleaned
+
+    @field_validator("method")
+    @classmethod
+    def _check_method(cls, value: str) -> str:
+        if value not in {"upi", "external"}:
+            raise ValueError("method must be 'upi' or 'external'")
+        return value
+
+
 # ---------------------------------------------------------------------------
 # API response schemas
 # ---------------------------------------------------------------------------
@@ -395,12 +421,28 @@ class ExpenseSummaryOut(BaseModel):
     created_at: datetime
 
 
+class PaymentOut(BaseModel):
+    id: str
+    group_id: str
+    from_member_id: str
+    from_name: str
+    to_member_id: str
+    to_name: str
+    amount_paise: int
+    amount_rupees: str
+    method: str
+    created_by_user_id: str | None
+    created_by_name: str | None
+    created_at: datetime
+
+
 class GroupStateResponse(BaseModel):
     id: str
     name: str
     members: list[MemberOut]
     balances: list[BalanceOut]
     settlements: list[SettlementOut]
+    payments: list[PaymentOut] = Field(default_factory=list)
     expenses: list[ExpenseSummaryOut]
 
 

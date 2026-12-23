@@ -227,3 +227,33 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+class SettlementPayment(Base):
+    """A completed settlement transfer between two members of a group.
+
+    Recording a payment adjusts the members' remaining balances and the group's
+    simplified settlement suggestions are recomputed from what is still
+    outstanding. Payments are always stored as integer paise.
+    """
+
+    __tablename__ = "settlement_payments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_id)
+    group_id: Mapped[str] = mapped_column(
+        ForeignKey("groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_member_id: Mapped[str] = mapped_column(
+        ForeignKey("members.id"), nullable=False, index=True
+    )
+    to_member_id: Mapped[str] = mapped_column(
+        ForeignKey("members.id"), nullable=False, index=True
+    )
+    amount_paise: Mapped[int] = mapped_column(Paise, nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False, default="external")
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )

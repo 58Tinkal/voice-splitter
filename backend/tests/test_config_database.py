@@ -178,6 +178,7 @@ def test_init_db_creates_all_tables(tmp_path: Path):
         "expense_items",
         "idempotency_keys",
         "audit_logs",
+        "settlement_payments",
     }
 
 
@@ -218,3 +219,4 @@ def test_init_db_adds_ownership_columns_to_existing_tables(tmp_path: Path):
     assert "owner_user_id" in group_columns
     assert "user_id" in member_columns
     assert {"created_by_user_id", "deleted_at"} <= expense_columns
+    assert "settlement_payments" in inspector.get_table_names()

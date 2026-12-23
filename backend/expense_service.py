@@ -28,6 +28,7 @@ from backend.models import (
     GroupMembership,
     IdempotencyKey,
     Member,
+    SettlementPayment,
     User,
 )
 from backend.schemas import GroupCreate, ParsedExpense
@@ -65,6 +66,22 @@ class ExpenseForbiddenError(ExpenseServiceError):
 
 class ExpenseConflictError(ExpenseServiceError):
     """The expense changed or cannot accept the requested edit/delete."""
+
+
+class PaymentValidationError(ExpenseServiceError):
+    """A settlement payment references invalid members or fields."""
+
+
+class PaymentConflictError(ExpenseServiceError):
+    """A settlement payment does not match current outstanding balances."""
+
+
+class PaymentForbiddenError(ExpenseServiceError):
+    """The logged-in user cannot undo this settlement payment."""
+
+
+class PaymentNotFoundError(ExpenseServiceError):
+    """The requested settlement payment does not exist in the group."""
 
 
 @dataclass(frozen=True)
@@ -866,12 +883,9 @@ def delete_expense(
 # ---------------------------------------------------------------------------
 
 
-def group_balances_and_settlements(
-    session: Session, group: Group
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _expense_balances(session: Session, group: Group) -> dict[str, int]:
+    """Net balances from active expenses only (``paid - owed``)."""
     members = list(group.members)
-    members_by_id = {member.id: member for member in members}
-
     active_expenses = session.scalars(
         select(Expense).where(Expense.group_id == group.id, Expense.is_active.is_(True))
     ).all()
@@ -883,10 +897,54 @@ def group_balances_and_settlements(
         shares = json.loads(expense.shares_json)
         for member_id, amount in shares.items():
             owed[member_id] += amount
+    return {member.id: paid[member.id] - owed[member.id] for member in members}
 
-    balances = {member.id: paid[member.id] - owed[member.id] for member in members}
+
+def _group_payments(
+    session: Session, group_id: str, *, newest_first: bool = False
+) -> list[SettlementPayment]:
+    order_by = (
+        (SettlementPayment.created_at.desc(), SettlementPayment.id.desc())
+        if newest_first
+        else (SettlementPayment.created_at.asc(), SettlementPayment.id.asc())
+    )
+    return list(
+        session.scalars(
+            select(SettlementPayment)
+            .where(SettlementPayment.group_id == group_id)
+            .order_by(*order_by)
+        ).all()
+    )
+
+
+def _balances_with_payments(
+    session: Session, group: Group
+) -> tuple[dict[str, int], list[SettlementPayment]]:
+    """Apply completed payments to expense balances without touching history.
+
+    A transfer from debtor to creditor increases the debtor's balance (they paid
+    part of what they owed) and decreases the creditor's balance (they received
+    part of what they were owed). The sum remains zero.
+    """
+    balances = _expense_balances(session, group)
+    payments = _group_payments(session, group.id)
+    for payment in payments:
+        if payment.from_member_id not in balances or payment.to_member_id not in balances:
+            raise AssertionError("settlement payment references a missing group member")
+        balances[payment.from_member_id] += payment.amount_paise
+        balances[payment.to_member_id] -= payment.amount_paise
     if sum(balances.values()) != 0:  # pragma: no cover - invariant
         raise AssertionError("group balances must sum to zero")
+    return balances, payments
+
+
+def group_balances_and_settlements(
+    session: Session, group: Group
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    members = list(group.members)
+    members_by_id = {member.id: member for member in members}
+
+    balances, _payments = _balances_with_payments(session, group)
 
     balance_rows = [
         {
@@ -918,6 +976,165 @@ def group_balances_and_settlements(
         key=lambda row: (row["from_name"], row["to_name"], row["amount_paise"])
     )
     return balance_rows, settlement_rows
+
+
+# ---------------------------------------------------------------------------
+# Completed settlement payments
+# ---------------------------------------------------------------------------
+
+
+def _payment_snapshot(
+    payment: SettlementPayment, members_by_id: dict[str, Member]
+) -> dict[str, Any]:
+    return {
+        "id": payment.id,
+        "from_member_id": payment.from_member_id,
+        "from_name": members_by_id[payment.from_member_id].name,
+        "to_member_id": payment.to_member_id,
+        "to_name": members_by_id[payment.to_member_id].name,
+        "amount_paise": payment.amount_paise,
+        "method": payment.method,
+        "created_by_user_id": payment.created_by_user_id,
+    }
+
+
+def _payment_rows(
+    session: Session, group: Group, payments: Sequence[SettlementPayment]
+) -> list[dict[str, Any]]:
+    members_by_id = _members_by_id(group)
+    creator_ids = {
+        payment.created_by_user_id
+        for payment in payments
+        if payment.created_by_user_id is not None
+    }
+    users_by_id: dict[str, User] = {}
+    if creator_ids:
+        users_by_id = {
+            user.id: user
+            for user in session.scalars(select(User).where(User.id.in_(creator_ids))).all()
+        }
+
+    rows: list[dict[str, Any]] = []
+    for payment in sorted(
+        payments, key=lambda row: (row.created_at, row.id), reverse=True
+    ):
+        from_member = members_by_id[payment.from_member_id]
+        to_member = members_by_id[payment.to_member_id]
+        creator = (
+            users_by_id.get(payment.created_by_user_id)
+            if payment.created_by_user_id is not None
+            else None
+        )
+        rows.append(
+            {
+                "id": payment.id,
+                "group_id": payment.group_id,
+                "from_member_id": from_member.id,
+                "from_name": from_member.name,
+                "to_member_id": to_member.id,
+                "to_name": to_member.name,
+                "amount_paise": payment.amount_paise,
+                "amount_rupees": format_paise_as_rupees(payment.amount_paise),
+                "method": payment.method,
+                "created_by_user_id": payment.created_by_user_id,
+                "created_by_name": (
+                    user_display_name(creator) if creator is not None else None
+                ),
+                "created_at": _iso_utc(payment.created_at),
+            }
+        )
+    return rows
+
+
+def record_payment(
+    session: Session,
+    group: Group,
+    *,
+    from_member_id: str,
+    to_member_id: str,
+    amount_paise: int,
+    method: str,
+    user_id: str,
+) -> SettlementPayment:
+    """Record a completed payment and let outstanding settlements re-simplify."""
+    members_by_id = _members_by_id(group)
+    from_member = members_by_id.get(from_member_id)
+    if from_member is None:
+        raise PaymentValidationError("payer is not a member of this group")
+    to_member = members_by_id.get(to_member_id)
+    if to_member is None:
+        raise PaymentValidationError("recipient is not a member of this group")
+    if from_member.id == to_member.id:
+        raise PaymentValidationError("payer and recipient must be different members")
+
+    balances, _existing_payments = _balances_with_payments(session, group)
+    from_balance = balances[from_member.id]
+    to_balance = balances[to_member.id]
+    if from_balance >= 0:
+        raise PaymentConflictError(
+            f"{from_member.name} has no outstanding payment to make"
+        )
+    if to_balance <= 0:
+        raise PaymentConflictError(f"{to_member.name} is not owed any money")
+    outstanding_from = -from_balance
+    if amount_paise > outstanding_from:
+        raise PaymentConflictError(
+            f"payment exceeds {from_member.name}'s outstanding balance of "
+            f"₹{format_paise_as_rupees(outstanding_from)}"
+        )
+    if amount_paise > to_balance:
+        raise PaymentConflictError(
+            f"payment exceeds the amount owed to {to_member.name} "
+            f"(₹{format_paise_as_rupees(to_balance)})"
+        )
+
+    payment = SettlementPayment(
+        group_id=group.id,
+        from_member_id=from_member.id,
+        to_member_id=to_member.id,
+        amount_paise=amount_paise,
+        method=method,
+        created_by_user_id=user_id,
+    )
+    session.add(payment)
+    session.flush()
+    snapshot = _payment_snapshot(payment, members_by_id)
+    session.add(
+        AuditLog(
+            group_id=group.id,
+            action="payment_recorded",
+            new_values_json=_json_dumps(snapshot),
+        )
+    )
+    session.commit()
+    session.refresh(payment)
+    return payment
+
+
+def undo_payment(
+    session: Session, group: Group, payment_id: str, *, user_id: str
+) -> None:
+    """Remove a recorded payment so its amount returns to outstanding balances."""
+    payment = session.get(SettlementPayment, payment_id)
+    if payment is None or payment.group_id != group.id:
+        raise PaymentNotFoundError(
+            f"payment {payment_id!r} was not found in this group"
+        )
+    if group.owner_user_id != user_id and payment.created_by_user_id != user_id:
+        raise PaymentForbiddenError(
+            "only the group owner or the person who recorded this payment can undo it"
+        )
+    members_by_id = _members_by_id(group)
+    snapshot = _payment_snapshot(payment, members_by_id)
+    session.delete(payment)
+    session.add(
+        AuditLog(
+            group_id=group.id,
+            action="payment_undone",
+            old_values_json=_json_dumps(snapshot),
+        )
+    )
+    session.commit()
 
 
 def _shares_by_name(
@@ -981,6 +1198,7 @@ def build_voice_expense_response(
 def build_group_state(session: Session, group: Group) -> dict[str, Any]:
     balances, settlements = group_balances_and_settlements(session, group)
     members_by_id = _members_by_id(group)
+    payments = _group_payments(session, group.id)
 
     expenses = session.scalars(
         select(Expense)
@@ -1020,6 +1238,7 @@ def build_group_state(session: Session, group: Group) -> dict[str, Any]:
         ],
         "balances": balances,
         "settlements": settlements,
+        "payments": _payment_rows(session, group, payments),
         "expenses": expense_rows,
     }
 
