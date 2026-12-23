@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { prepareRecording } from "../lib/audio";
 import { inAppBrowserName } from "../lib/mic";
 
 export type RecorderState = "idle" | "requesting" | "recording";
@@ -218,7 +219,12 @@ export function useRecorder({
         } else if (durationMs < MIN_RECORDING_MS) {
           onErrorRef.current("That recording was too short. Hold the button and speak your bill.");
         } else {
-          onReadyRef.current(blob, `voice-bill.${extensionForMime(type)}`);
+          void prepareRecording(blob).then((prepared) => {
+            onReadyRef.current(
+              prepared,
+              `voice-bill.${extensionForMime(prepared.type || type)}`,
+            );
+          });
         }
       };
 

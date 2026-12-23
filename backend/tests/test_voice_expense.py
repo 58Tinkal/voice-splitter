@@ -567,6 +567,21 @@ def test_failed_validation_returns_transcript_for_correction(tmp_path: Path):
         assert body["transcript"] == "Rahul paid 10. Rahu bhi share karega."
 
 
+def test_audio_payload_over_two_megabytes_is_rejected(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+    oversized = b"a" * (2 * 1024 * 1024 + 1)
+
+    response = client.post(
+        "/api/voice-expense",
+        data={"group_id": group_id},
+        files={"audio": ("big.webm", oversized, "audio/webm")},
+        headers={"Idempotency-Key": "big-audio-key"},
+    )
+
+    assert response.status_code == 413
+    assert "2 MB" in response.json()["detail"]
+
+
 def test_group_creation_validation(client: TestClient):
     duplicate = client.post(
         "/api/groups",
