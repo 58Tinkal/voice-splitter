@@ -168,6 +168,11 @@ Rules:
   items[].excluded: people excluded only from that item ("Aman didn't have beer").
   items[].payer_override: only when someone other than payer_name paid for that
   item. items[].participants: only when an item is restricted to a subset.
+  items[].exact_shares / weights / percentages: only when the speaker gives them
+  ("Tinkal 350, baaki equally", "Tinkal pays double", "60/40"). Use at most one
+  per item; percentages are integers summing to 100; weights are positive
+  integers. Names are keys, values are integers. NEVER compute the resulting
+  amounts.
 - Prefer exact group member names from the provided member list.
 - is_correction: true only when the speaker corrects/replaces an earlier
   expense ("correction", "galat", "badlo", "fix karo"). target_expense_id: an

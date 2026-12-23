@@ -489,6 +489,23 @@ def _resolve_member(
     return member
 
 
+def _resolve_share_map(
+    raw: dict[str, int] | None,
+    members_by_key: dict[str, Member],
+    *,
+    field: str,
+) -> dict[str, int] | None:
+    if raw is None:
+        return None
+    resolved: dict[str, int] = {}
+    for raw_name, value in raw.items():
+        member = _resolve_member(raw_name, members_by_key, field=field)
+        if member.name in resolved:
+            raise ExpenseValidationError(f"{field} lists {member.name!r} twice")
+        resolved[member.name] = value
+    return resolved
+
+
 def _dedupe_members(members: Sequence[Member]) -> list[Member]:
     seen: set[str] = set()
     result: list[Member] = []
@@ -804,6 +821,21 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
                     excluded=tuple(member.name for member in excluded),
                     payer_override=override.name if override is not None else None,
                     participants=tuple(member.name for member in pool),
+                    exact_shares=_resolve_share_map(
+                        parsed_item.exact_shares,
+                        members_by_key,
+                        field=f"items[{index}].exact_shares",
+                    ),
+                    weights=_resolve_share_map(
+                        parsed_item.weights,
+                        members_by_key,
+                        field=f"items[{index}].weights",
+                    ),
+                    percentages=_resolve_share_map(
+                        parsed_item.percentages,
+                        members_by_key,
+                        field=f"items[{index}].percentages",
+                    ),
                 )
             )
             item_meta.append(

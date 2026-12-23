@@ -49,6 +49,13 @@ class Item:
         participants: Optional explicit subset of bill participants allowed to
             share this item. ``None`` means all bill participants. ``excluded``
             is applied after this subset is selected.
+        exact_shares: Optional exact paise per participant. Must sum to
+            ``amount_paise`` and may only name eligible participants.
+        weights: Optional relative weights (for example, "pays double").
+            Allocated proportionally with deterministically rotated remainders.
+        percentages: Optional integer percentages summing to 100, allocated
+            like weights. At most one of ``exact_shares``, ``weights`` and
+            ``percentages`` may be set.
     """
 
     name: str
@@ -56,6 +63,9 @@ class Item:
     excluded: tuple[str, ...] = ()
     payer_override: str | None = None
     participants: tuple[str, ...] | None = None
+    exact_shares: Mapping[str, int] | None = None
+    weights: Mapping[str, int] | None = None
+    percentages: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -162,6 +172,29 @@ def _normalise_exclusions(
             )
         result.add(participant)
     return frozenset(result)
+
+
+def _normalise_share_map(
+    shares: Mapping[str, int], *, eligible: Sequence[str], field: str
+) -> dict[str, int]:
+    if not isinstance(shares, Mapping):
+        raise TypeError(f"{field} must be a mapping of participant id to paise")
+    if not shares:
+        raise ValueError(f"{field} must not be empty")
+    eligible_set = set(eligible)
+    result: dict[str, int] = {}
+    for participant, value in shares.items():
+        _validate_id(participant, field=f"{field} participant id")
+        if participant not in eligible_set:
+            raise ValueError(
+                f"{field} references {participant!r}, who is not eligible for this item"
+            )
+        if participant in result:
+            raise ValueError(f"{field} lists {participant!r} twice")
+        result[participant] = _validate_paise(
+            value, field=f"{field} amount for {participant!r}"
+        )
+    return result
 
 
 def _allocate_equal(
@@ -357,8 +390,43 @@ def split_bill(
                 raise ValueError(f"payer_override {payer!r} is not a participant")
 
         item_shares = {p: 0 for p in ordered_people}
-        if eligible:
-            rotation = index if rotate_remainders else 0
+        rotation = index if rotate_remainders else 0
+        modes = [
+            mode
+            for mode in (item.exact_shares, item.weights, item.percentages)
+            if mode is not None
+        ]
+        if len(modes) > 1:
+            raise ValueError(
+                f"item {item.name!r} can use only one of exact_shares, weights, percentages"
+            )
+        if item.exact_shares is not None:
+            exact = _normalise_share_map(
+                item.exact_shares, eligible=eligible, field=f"item {item.name!r} exact_shares"
+            )
+            exact_total = sum(exact.values())
+            if exact_total != amount:
+                raise ValueError(
+                    f"item {item.name!r} exact_shares sum to {exact_total}, "
+                    f"expected {amount}"
+                )
+            item_shares.update(exact)
+        elif item.percentages is not None:
+            percentages = _normalise_share_map(
+                item.percentages, eligible=eligible, field=f"item {item.name!r} percentages"
+            )
+            if sum(percentages.values()) != 100:
+                raise ValueError(
+                    f"item {item.name!r} percentages must sum to 100, "
+                    f"got {sum(percentages.values())}"
+                )
+            item_shares.update(prorate_paise(percentages, amount, rotation=rotation))
+        elif item.weights is not None:
+            weights = _normalise_share_map(
+                item.weights, eligible=eligible, field=f"item {item.name!r} weights"
+            )
+            item_shares.update(prorate_paise(weights, amount, rotation=rotation))
+        elif eligible:
             item_shares.update(_allocate_equal(amount, eligible, rotation))
 
         allocations.append(

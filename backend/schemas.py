@@ -97,6 +97,9 @@ class ParsedItem(BaseModel):
     excluded: list[StrictStr] = Field(default_factory=list)
     payer_override: StrictStr | None = Field(default=None, max_length=80)
     participants: list[StrictStr] | None = Field(default=None)
+    exact_shares: dict[str, StrictInt] | None = None
+    weights: dict[str, StrictInt] | None = None
+    percentages: dict[str, StrictInt] | None = None
 
     @field_validator("name")
     @classmethod
@@ -122,6 +125,13 @@ class ParsedItem(BaseModel):
         if not cleaned:
             raise ValueError("item participants must not be empty when provided")
         return cleaned
+
+    @model_validator(mode="after")
+    def _check_single_share_mode(self) -> "ParsedItem":
+        modes = [self.exact_shares, self.weights, self.percentages]
+        if sum(mode is not None for mode in modes) > 1:
+            raise ValueError("use at most one of exact_shares, weights, percentages")
+        return self
 
 
 class ParsedExpense(BaseModel):

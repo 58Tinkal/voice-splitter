@@ -396,6 +396,69 @@ def test_large_group_above_exact_threshold_falls_back_to_valid_greedy():
     _assert_settles(balances, transfers)
 
 
+# Unequal splits: exact paise, weights, and percentages stay exact.
+def test_unequal_shares_weights_and_percentages_are_exact():
+    participants = ["alice", "bob", "carol"]
+
+    exact = split_bill(
+        participants,
+        [Item("dinner", 100, exact_shares={"alice": 70, "bob": 30})],
+        default_payer="alice",
+    )
+    assert exact.shares == {"alice": 70, "bob": 30, "carol": 0}
+
+    weighted = split_bill(
+        participants,
+        [Item("dinner", 100, weights={"alice": 2, "bob": 1})],
+        default_payer="alice",
+    )
+    assert weighted.shares == {"alice": 67, "bob": 33, "carol": 0}
+
+    percentage = split_bill(
+        participants,
+        [Item("dinner", 101, percentages={"alice": 60, "bob": 40})],
+        default_payer="alice",
+    )
+    assert percentage.shares == {"alice": 61, "bob": 40, "carol": 0}
+    assert sum(percentage.shares.values()) == 101
+
+    with pytest.raises(ValueError):
+        # Exact shares must reconcile with the item amount.
+        split_bill(
+            participants,
+            [Item("dinner", 100, exact_shares={"alice": 70})],
+            default_payer="alice",
+        )
+    with pytest.raises(ValueError):
+        # Percentages must sum to 100.
+        split_bill(
+            participants,
+            [Item("dinner", 100, percentages={"alice": 60, "bob": 30})],
+            default_payer="alice",
+        )
+    with pytest.raises(ValueError):
+        # Only one share mode per item.
+        split_bill(
+            participants,
+            [Item("dinner", 100, weights={"alice": 1}, exact_shares={"alice": 100})],
+            default_payer="alice",
+        )
+    with pytest.raises(ValueError):
+        # A mode may not reference an excluded participant.
+        split_bill(
+            participants,
+            [Item("dinner", 100, weights={"alice": 1}, excluded=("alice",))],
+            default_payer="alice",
+        )
+    with pytest.raises(ValueError):
+        # Unknown participants are rejected.
+        split_bill(
+            participants,
+            [Item("dinner", 100, weights={"zed": 1})],
+            default_payer="alice",
+        )
+
+
 # Prorated adjustments (tax/fee/discount) stay exact and deterministic.
 def test_prorate_distributes_proportionally_with_rotated_remainders():
     weights = {"alice": 1, "bob": 1, "carol": 1}

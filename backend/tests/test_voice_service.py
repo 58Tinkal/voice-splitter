@@ -150,6 +150,18 @@ def test_groq_transcriber_sends_whisper_large_v3_request():
     assert b"\r\nhi\r\n" in body
 
 
+def test_parsed_item_rejects_multiple_share_modes():
+    with pytest.raises(ValidationError):
+        ParsedItem(
+            name="dinner",
+            amount_paise=100,
+            weights={"alice": 1},
+            percentages={"alice": 100},
+        )
+    with pytest.raises(ValidationError):
+        ParsedItem(name="dinner", amount_paise=100, exact_shares={"alice": 100.5})  # type: ignore[dict-item]
+
+
 def test_unknown_member_error_suggests_close_group_member_names():
     group = Group(name="Trip")
     group.members = [
