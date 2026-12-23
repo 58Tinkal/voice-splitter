@@ -14,9 +14,35 @@ export interface ToastState {
   tone: ToastTone;
 }
 
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  created_at: string;
+}
+
+export interface AuthPayload {
+  email: string;
+  password: string;
+}
+
+export interface SignupPayload extends AuthPayload {
+  name: string;
+}
+
 export interface Member {
   id: string;
   name: string;
+  upi_id: string | null;
+  user_id: string | null;
+}
+
+export interface MemberSuggestion {
+  key: string;
+  kind: "user" | "contact";
+  user_id: string | null;
+  name: string;
+  email_hint: string | null;
   upi_id: string | null;
 }
 
@@ -68,6 +94,7 @@ export interface ExpenseDetail {
   items: ItemSplit[];
   shares: Record<string, number>;
   balances: Record<string, number>;
+  created_by_user_id: string | null;
   created_at: string;
 }
 
@@ -87,6 +114,9 @@ export interface ExpenseSummary {
   corrects_expense_id: string | null;
   superseded_by_id: string | null;
   is_active: boolean;
+  transcript: string;
+  created_by_user_id: string | null;
+  deleted_at: string | null;
   created_at: string;
 }
 
@@ -117,5 +147,11 @@ export interface GroupCreatePayload {
   members: Array<{
     name: string;
     upi_id: string | null;
+    user_id: string | null;
   }>;
+}
+
+export interface ExpenseUpdatePayload {
+  transcript: string;
+  expected_version: number;
 }

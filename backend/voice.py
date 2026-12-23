@@ -244,7 +244,7 @@ class LlmExpenseExtractor:
                 "LLM returned data that failed ParsedExpense validation"
             ) from exc
         except Exception as exc:
-            raise ExtractionError(f"LLM extraction failed: {type(exc).__name__}") from exc
+            raise ExtractionError(f"LLM extraction failed: {type(exc).__name__}: {exc}") from exc
 
 
 def _extract_parsed_message(completion: Any) -> ParsedExpense | None:

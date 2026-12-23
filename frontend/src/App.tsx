@@ -3,14 +3,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, getErrorMessage } from "./api/client";
 import type { VoiceAttempt, VoiceExpenseSubmission } from "./api/voice";
 import { AuditDrawer } from "./components/AuditDrawer";
+import { AuthScreen } from "./components/AuthScreen";
 import { BalancesPanel } from "./components/BalancesPanel";
+import { DeleteExpenseDialog } from "./components/DeleteExpenseDialog";
+import { EditExpenseDialog } from "./components/EditExpenseDialog";
 import { ExpenseList } from "./components/ExpenseList";
 import { GroupSetup } from "./components/GroupSetup";
 import {
   AlertIcon,
   BrandMark,
   ChevronDownIcon,
+  CopyIcon,
   HistoryIcon,
+  LogOutIcon,
   PlusIcon,
   RefreshIcon,
 } from "./components/Icons";
@@ -18,6 +23,13 @@ import { LatestSplitCard } from "./components/LatestSplitCard";
 import { Toast } from "./components/Toast";
 import { VoicePanel } from "./components/VoicePanel";
 import { initials } from "./lib/format";
+import {
+  buildInviteUrl,
+  clearInviteFromUrl,
+  copyTextToClipboard,
+  hasRawInviteParam,
+  parseInviteGroupId,
+} from "./lib/invite";
 import {
   loadActiveGroupId,
   loadSavedGroups,
@@ -27,18 +39,20 @@ import {
   type SavedGroup,
 } from "./lib/storage";
 import type {
+  ExpenseSummary,
   GroupCreatePayload,
   GroupState,
   ToastState,
   ToastTone,
+  User,
   VoiceExpenseResponse,
 } from "./types";
 
-function LoadingScreen() {
+function LoadingScreen({ label = "Loading your group…" }: { label?: string }) {
   return (
     <div className="flex flex-col items-center justify-center px-4 py-24 text-center">
       <span className="h-10 w-10 animate-spin rounded-full border-2 border-sea-600/20 border-t-sea-600" />
-      <p className="mt-4 text-sm font-medium text-ink/55">Loading your group…</p>
+      <p className="mt-4 text-sm font-medium text-ink/55">{label}</p>
     </div>
   );
 }
@@ -81,10 +95,12 @@ function GroupHeader({
   group,
   savedGroups,
   onSelectGroup,
+  onCopyInvite,
 }: {
   group: GroupState;
   savedGroups: SavedGroup[];
   onSelectGroup: (groupId: string) => void;
+  onCopyInvite: () => void;
 }) {
   const switcherGroups = savedGroups.some((saved) => saved.id === group.id)
     ? savedGroups
@@ -119,25 +135,36 @@ function GroupHeader({
         </div>
       </div>
 
-      {switcherGroups.length > 1 ? (
-        <label className="flex shrink-0 flex-col gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-ink/50">
-          Switch group
-          <span className="relative block">
-            <select
-              value={group.id}
-              onChange={(event) => onSelectGroup(event.target.value)}
-              className="w-full min-w-44 appearance-none rounded-2xl border border-ink/10 bg-white/85 py-2.5 pl-3.5 pr-9 text-sm font-semibold text-ink shadow-sm outline-none transition focus:border-sea-500 focus:ring-4 focus:ring-sea-500/10"
-            >
-              {switcherGroups.map((saved) => (
-                <option key={saved.id} value={saved.id}>
-                  {saved.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDownIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/45" />
-          </span>
-        </label>
-      ) : null}
+      <div className="flex shrink-0 flex-wrap items-end gap-2">
+        <button
+          type="button"
+          onClick={onCopyInvite}
+          className="btn-secondary px-3 py-2.5 text-xs sm:text-sm"
+          title="Copy a private link that lets another signed-in user join this group"
+        >
+          <CopyIcon className="h-4 w-4" />
+          Invite link
+        </button>
+        {switcherGroups.length > 1 ? (
+          <label className="flex shrink-0 flex-col gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-ink/50">
+            Switch group
+            <span className="relative block">
+              <select
+                value={group.id}
+                onChange={(event) => onSelectGroup(event.target.value)}
+                className="w-full min-w-44 appearance-none rounded-2xl border border-ink/10 bg-white/85 py-2.5 pl-3.5 pr-9 text-sm font-semibold text-ink shadow-sm outline-none transition focus:border-sea-500 focus:ring-4 focus:ring-sea-500/10"
+              >
+                {switcherGroups.map((saved) => (
+                  <option key={saved.id} value={saved.id}>
+                    {saved.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDownIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/45" />
+            </span>
+          </label>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -145,7 +172,6 @@ function GroupHeader({
 export default function App() {
   const [savedGroups, setSavedGroups] = useState<SavedGroup[]>(() => loadSavedGroups());
   const [activeGroupId, setActiveGroupId] = useState<string | null>(() => loadActiveGroupId());
-  const initialActiveGroupRef = useRef(activeGroupId);
   const [group, setGroup] = useState<GroupState | null>(null);
   const [loadingGroup, setLoadingGroup] = useState<boolean>(() => activeGroupId !== null);
   const [groupError, setGroupError] = useState<string | null>(null);
@@ -154,9 +180,20 @@ export default function App() {
   const [latestResult, setLatestResult] = useState<VoiceExpenseResponse | null>(null);
   const [latestReplayed, setLatestReplayed] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [pendingInviteGroupId, setPendingInviteGroupId] = useState<string | null>(() =>
+    parseInviteGroupId(typeof window === "undefined" ? "" : window.location.search),
+  );
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<ExpenseSummary | null>(null);
+  const [deletingExpense, setDeletingExpense] = useState<ExpenseSummary | null>(null);
 
   const groupRequestRef = useRef(0);
   const toastIdRef = useRef(0);
+  const currentUserRef = useRef<User | null>(null);
+  const initialLoadDoneRef = useRef(false);
 
   const showToast = useCallback((message: string, tone: ToastTone = "info") => {
     toastIdRef.current += 1;
@@ -164,6 +201,29 @@ export default function App() {
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
+
+  const clearSessionState = useCallback((clearStoredGroups: boolean) => {
+    groupRequestRef.current += 1;
+    currentUserRef.current = null;
+    initialLoadDoneRef.current = false;
+    setCurrentUser(null);
+    setGroup(null);
+    setGroupError(null);
+    setLoadingGroup(false);
+    setLoadingGroups(false);
+    setSetupOpen(false);
+    setAuditOpen(false);
+    setLatestResult(null);
+    setLatestReplayed(false);
+    setEditingExpense(null);
+    setDeletingExpense(null);
+    setActiveGroupId(null);
+    saveActiveGroupId(null);
+    if (clearStoredGroups) {
+      setSavedGroups([]);
+      saveSavedGroups([]);
+    }
+  }, []);
 
   const applyGroupState = useCallback((state: GroupState) => {
     setGroup(state);
@@ -195,7 +255,11 @@ export default function App() {
         return state;
       } catch (caught) {
         if (requestId === groupRequestRef.current) {
-          if (caught instanceof ApiError && caught.status === 404) {
+          if (caught instanceof ApiError && caught.status === 401) {
+            // The API client dispatches the unauthorized event that locks the UI.
+            return null;
+          }
+          if (caught instanceof ApiError && (caught.status === 404 || caught.status === 403)) {
             setSavedGroups((previous) => {
               const next = previous.filter((saved) => saved.id !== groupId);
               saveSavedGroups(next);
@@ -209,7 +273,12 @@ export default function App() {
             setLatestResult(null);
             setLatestReplayed(false);
             setAuditOpen(false);
-            showToast("That group no longer exists. Create a new one to continue.", "info");
+            showToast(
+              caught.status === 403
+                ? "You no longer have access to that group."
+                : "That group no longer exists. Create a new one to continue.",
+              "info",
+            );
           } else {
             setGroupError(getErrorMessage(caught));
           }
@@ -225,11 +294,186 @@ export default function App() {
   );
 
   useEffect(() => {
-    const initialId = initialActiveGroupRef.current;
-    if (initialId) {
-      void refreshGroup(initialId);
+    if (hasRawInviteParam() && parseInviteGroupId(window.location.search) === null) {
+      clearInviteFromUrl();
     }
-  }, [refreshGroup]);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .me()
+      .then((user) => {
+        if (!active) {
+          return;
+        }
+        currentUserRef.current = user;
+        setLoadingGroups(true);
+        setCurrentUser(user);
+      })
+      .catch((caught) => {
+        if (!active) {
+          return;
+        }
+        if (caught instanceof ApiError && caught.status === 401) {
+          clearSessionState(true);
+          return;
+        }
+        currentUserRef.current = null;
+        setCurrentUser(null);
+      })
+      .finally(() => {
+        if (active) {
+          setAuthChecking(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [clearSessionState]);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      if (currentUserRef.current === null) {
+        return;
+      }
+      clearSessionState(true);
+      showToast("Session expired — please sign in again.", "info");
+    };
+    window.addEventListener("voice-splitter:unauthorized", handleUnauthorized);
+    return () => {
+      window.removeEventListener("voice-splitter:unauthorized", handleUnauthorized);
+    };
+  }, [clearSessionState, showToast]);
+
+  useEffect(() => {
+    if (authChecking || !currentUser || initialLoadDoneRef.current) {
+      return;
+    }
+    initialLoadDoneRef.current = true;
+    const userId = currentUser.id;
+    const inviteId = pendingInviteGroupId;
+
+    const loadGroups = async () => {
+      try {
+        let joinedFromInvite: Awaited<ReturnType<typeof api.joinGroup>> | null =
+          null;
+
+        if (inviteId) {
+          try {
+            joinedFromInvite = await api.joinGroup(inviteId);
+            if (currentUserRef.current?.id !== userId) {
+              return;
+            }
+            setPendingInviteGroupId(null);
+            clearInviteFromUrl();
+          } catch (caught) {
+            if (caught instanceof ApiError && caught.status === 401) {
+              return;
+            }
+            if (currentUserRef.current?.id !== userId) {
+              return;
+            }
+            if (caught instanceof ApiError && caught.status === 404) {
+              setPendingInviteGroupId(null);
+              clearInviteFromUrl();
+              showToast(
+                "That invite link is invalid or the group no longer exists.",
+                "info",
+              );
+            } else if (caught instanceof ApiError && caught.status >= 400 && caught.status < 500) {
+              setPendingInviteGroupId(null);
+              clearInviteFromUrl();
+              showToast("That invite link is no longer valid.", "info");
+            } else {
+              showToast(getErrorMessage(caught), "error");
+            }
+          }
+        }
+
+        let availableGroups: Awaited<ReturnType<typeof api.listGroups>> = [];
+        let loadedGroups = false;
+        try {
+          availableGroups = await api.listGroups();
+          loadedGroups = true;
+        } catch (caught) {
+          if (caught instanceof ApiError && caught.status === 401) {
+            return;
+          }
+          showToast(getErrorMessage(caught), "error");
+        }
+        if (currentUserRef.current?.id !== userId) {
+          return;
+        }
+
+        setSavedGroups((previous) => {
+          const previousById = new Map(previous.map((saved) => [saved.id, saved]));
+          const nextById = new Map<string, SavedGroup>();
+          if (loadedGroups) {
+            for (const available of availableGroups) {
+              const existing = previousById.get(available.id);
+              nextById.set(available.id, {
+                id: available.id,
+                name: available.name,
+                lastOpenedAt:
+                  existing?.lastOpenedAt ?? (Date.parse(available.created_at) || 0),
+              });
+            }
+          } else {
+            for (const saved of previous) {
+              nextById.set(saved.id, saved);
+            }
+          }
+          if (joinedFromInvite && !nextById.has(joinedFromInvite.id)) {
+            nextById.set(joinedFromInvite.id, {
+              id: joinedFromInvite.id,
+              name: joinedFromInvite.name,
+              lastOpenedAt: Date.now(),
+            });
+          }
+          const next = [...nextById.values()].sort(
+            (left, right) => right.lastOpenedAt - left.lastOpenedAt,
+          );
+          saveSavedGroups(next);
+          return next;
+        });
+
+        if (joinedFromInvite) {
+          setActiveGroupId(joinedFromInvite.id);
+          saveActiveGroupId(joinedFromInvite.id);
+          const state = await refreshGroup(joinedFromInvite.id);
+          if (state && currentUserRef.current?.id === userId) {
+            showToast(`Invite accepted — opened “${state.name}”.`, "success");
+            return;
+          }
+        }
+
+        const storedId = loadActiveGroupId();
+        const fallbackGroups = joinedFromInvite
+          ? availableGroups.filter((candidate) => candidate.id !== joinedFromInvite?.id)
+          : availableGroups;
+        const initialId = storedId ?? fallbackGroups[0]?.id ?? null;
+        if (!initialId || initialId === joinedFromInvite?.id) {
+          return;
+        }
+        const state = await refreshGroup(initialId);
+        if (
+          state === null &&
+          fallbackGroups[0] &&
+          fallbackGroups[0].id !== initialId &&
+          currentUserRef.current?.id === userId
+        ) {
+          await refreshGroup(fallbackGroups[0].id);
+        }
+      } finally {
+        if (currentUserRef.current?.id === userId) {
+          setLoadingGroups(false);
+        }
+      }
+    };
+
+    void loadGroups();
+  }, [authChecking, currentUser, pendingInviteGroupId, refreshGroup, showToast]);
 
   const currentGroupId = group?.id ?? null;
 
@@ -250,6 +494,41 @@ export default function App() {
     };
   }, [currentGroupId, refreshGroup]);
 
+  const handleAuthenticated = useCallback((user: User) => {
+    currentUserRef.current = user;
+    initialLoadDoneRef.current = false;
+    setLoadingGroups(true);
+    setCurrentUser(user);
+    setGroup(null);
+    setGroupError(null);
+    setSetupOpen(false);
+    setAuditOpen(false);
+    setLatestResult(null);
+    setLatestReplayed(false);
+    setEditingExpense(null);
+    setDeletingExpense(null);
+    setSavedGroups([]);
+    saveSavedGroups([]);
+    setActiveGroupId(null);
+    saveActiveGroupId(null);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    if (loggingOut) {
+      return;
+    }
+    setLoggingOut(true);
+    try {
+      await api.logout();
+    } catch {
+      // Even if the server is unreachable, drop the local signed-in view.
+    } finally {
+      setLoggingOut(false);
+      clearSessionState(true);
+      showToast("Signed out.", "info");
+    }
+  }, [clearSessionState, loggingOut, showToast]);
+
   const handleSelectGroup = useCallback(
     (groupId: string) => {
       if (groupId === group?.id) {
@@ -260,12 +539,33 @@ export default function App() {
       setLatestReplayed(false);
       setGroupError(null);
       setAuditOpen(false);
+      setEditingExpense(null);
+      setDeletingExpense(null);
       setActiveGroupId(groupId);
       saveActiveGroupId(groupId);
       void refreshGroup(groupId);
     },
     [group?.id, refreshGroup],
   );
+
+  const handleCopyInvite = useCallback(async () => {
+    if (!group) {
+      return;
+    }
+    const inviteUrl = buildInviteUrl(group.id, window.location.href);
+    const copied = await copyTextToClipboard(inviteUrl);
+    if (copied) {
+      showToast(
+        "Invite link copied. Anyone signed in with it can join this group.",
+        "success",
+      );
+    } else {
+      showToast(
+        `Could not copy automatically. Share this link: ${inviteUrl}`,
+        "error",
+      );
+    }
+  }, [group, showToast]);
 
   const handleCreateGroup = useCallback(
     async (payload: GroupCreatePayload) => {
@@ -323,6 +623,59 @@ export default function App() {
     [group, refreshGroup, showToast],
   );
 
+  const handleRequestEdit = useCallback((expense: ExpenseSummary) => {
+    setEditingExpense(expense);
+  }, []);
+
+  const handleRequestDelete = useCallback((expense: ExpenseSummary) => {
+    setDeletingExpense(expense);
+  }, []);
+
+  const closeEditDialog = useCallback(() => setEditingExpense(null), []);
+  const closeDeleteDialog = useCallback(() => setDeletingExpense(null), []);
+
+  const handleSaveEdit = useCallback(
+    async (transcript: string) => {
+      if (!group || !editingExpense) {
+        return;
+      }
+      const groupId = group.id;
+      const expense = editingExpense;
+      const data = await api.updateExpense(groupId, expense.id, {
+        transcript,
+        expected_version: expense.version,
+      });
+      setEditingExpense(null);
+      setGroup((previous) =>
+        previous && previous.id === groupId
+          ? {
+              ...previous,
+              balances: data.balances,
+              settlements: data.settlements,
+            }
+          : previous,
+      );
+      setLatestResult(data);
+      setLatestReplayed(false);
+      showToast(`Bill updated — now version ${data.expense.version}.`, "success");
+      void refreshGroup(groupId, { silent: true });
+    },
+    [editingExpense, group, refreshGroup, showToast],
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!group || !deletingExpense) {
+      return;
+    }
+    const groupId = group.id;
+    const state = await api.deleteExpense(groupId, deletingExpense.id);
+    setDeletingExpense(null);
+    setLatestResult(null);
+    setLatestReplayed(false);
+    applyGroupState(state);
+    showToast("Bill deleted. Balances recalculated in paise.", "success");
+  }, [applyGroupState, deletingExpense, group, showToast]);
+
   const handleRetryInitial = useCallback(() => {
     if (activeGroupId) {
       setGroupError(null);
@@ -330,8 +683,30 @@ export default function App() {
     }
   }, [activeGroupId, refreshGroup]);
 
-  const showSetupScreen = setupOpen || (!activeGroupId && !group);
-  const handleCloseAudit = useCallback(() => setAuditOpen(false), []);
+  if (authChecking) {
+    return (
+      <div className="flex min-h-dvh flex-col">
+        <main className="flex flex-1 items-center justify-center">
+          <LoadingScreen label="Checking your session…" />
+        </main>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <AuthScreen
+          onAuthenticated={handleAuthenticated}
+          invitePending={pendingInviteGroupId !== null}
+        />
+        <Toast toast={toast} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  const showSetupScreen = setupOpen || (!activeGroupId && !group && !loadingGroups);
+  const handleCloseAudit = () => setAuditOpen(false);
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -371,6 +746,23 @@ export default function App() {
                 New group
               </button>
             ) : null}
+            <span
+              className="hidden max-w-[12rem] truncate rounded-2xl border border-ink/10 bg-white/65 px-3 py-2 text-xs font-semibold text-ink/55 lg:inline-block"
+              title={`${currentUser.name} · ${currentUser.email}`}
+            >
+              {currentUser.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={loggingOut}
+              className="btn-ghost px-2.5 sm:px-3"
+              aria-label="Sign out"
+              title={`Sign out ${currentUser.email}`}
+            >
+              <LogOutIcon className="h-4 w-4" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
           </div>
         </div>
       </header>
@@ -381,7 +773,7 @@ export default function App() {
             onCreate={handleCreateGroup}
             onCancel={group || savedGroups.length > 0 ? () => setSetupOpen(false) : undefined}
           />
-        ) : loadingGroup && !group ? (
+        ) : (loadingGroup || loadingGroups) && !group ? (
           <LoadingScreen />
         ) : !group ? (
           <ErrorScreen
@@ -396,6 +788,7 @@ export default function App() {
                 group={group}
                 savedGroups={savedGroups}
                 onSelectGroup={handleSelectGroup}
+                onCopyInvite={() => void handleCopyInvite()}
               />
 
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,0.88fr)] lg:items-start">
@@ -410,7 +803,12 @@ export default function App() {
                     />
                   ) : null}
 
-                  <ExpenseList expenses={group.expenses} />
+                  <ExpenseList
+                    expenses={group.expenses}
+                    currentUserId={currentUser.id}
+                    onEdit={handleRequestEdit}
+                    onDelete={handleRequestDelete}
+                  />
                 </div>
 
                 <aside className="space-y-5 lg:sticky lg:top-24">
@@ -438,6 +836,24 @@ export default function App() {
 
       {group ? (
         <AuditDrawer open={auditOpen} group={group} onClose={handleCloseAudit} />
+      ) : null}
+
+      {editingExpense && group ? (
+        <EditExpenseDialog
+          key={`${editingExpense.id}:${editingExpense.version}`}
+          expense={editingExpense}
+          onSave={handleSaveEdit}
+          onClose={closeEditDialog}
+        />
+      ) : null}
+
+      {deletingExpense && group ? (
+        <DeleteExpenseDialog
+          key={deletingExpense.id}
+          expense={deletingExpense}
+          onConfirm={handleConfirmDelete}
+          onClose={closeDeleteDialog}
+        />
       ) : null}
 
       <Toast toast={toast} onDismiss={dismissToast} />

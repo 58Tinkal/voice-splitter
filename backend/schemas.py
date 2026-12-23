@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from backend.auth import InvalidEmailError, normalize_email
+
 _UPI_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$")
 
 
@@ -182,6 +184,7 @@ class MemberCreate(BaseModel):
 
     name: StrictStr = Field(min_length=1, max_length=80)
     upi_id: StrictStr | None = Field(default=None, max_length=120)
+    user_id: StrictStr | None = Field(default=None, max_length=36)
 
     @field_validator("name")
     @classmethod
@@ -201,6 +204,11 @@ class MemberCreate(BaseModel):
                 raise ValueError("upi_id must look like name@bank")
             return cleaned
         return value
+
+    @field_validator("user_id")
+    @classmethod
+    def _clean_user_id(cls, value: Any) -> Any:
+        return _clean_optional_text(value)
 
 
 class GroupCreate(BaseModel):
@@ -225,15 +233,92 @@ class GroupCreate(BaseModel):
         return self
 
 
+class AuthSignup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr | None = Field(default=None, max_length=80)
+    email: StrictStr = Field(min_length=3, max_length=254)
+    password: StrictStr = Field(min_length=8, max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        return _clean_required_name(value, field="name")
+
+    @field_validator("email")
+    @classmethod
+    def _clean_email(cls, value: str) -> str:
+        try:
+            return normalize_email(value)
+        except InvalidEmailError as exc:
+            raise ValueError("enter a valid email address") from exc
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("password must not be blank")
+        return value
+
+
+class AuthLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: StrictStr = Field(min_length=1, max_length=254)
+    password: StrictStr = Field(min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def _clean_email(cls, value: str) -> str:
+        try:
+            return normalize_email(value)
+        except InvalidEmailError as exc:
+            raise ValueError("enter a valid email address") from exc
+
+
+class ExpenseUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transcript: StrictStr = Field(min_length=1, max_length=4000)
+    expected_version: StrictInt | None = Field(default=None, ge=1)
+
+    @field_validator("transcript")
+    @classmethod
+    def _clean_transcript(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("transcript must not be empty")
+        return cleaned
+
+
 # ---------------------------------------------------------------------------
 # API response schemas
 # ---------------------------------------------------------------------------
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    name: str
+    created_at: datetime
+
+
+class SuggestionOut(BaseModel):
+    key: str
+    kind: str
+    user_id: str | None
+    name: str
+    email_hint: str | None
+    upi_id: str | None
 
 
 class MemberOut(BaseModel):
     id: str
     name: str
     upi_id: str | None
+    user_id: str | None = None
 
 
 class GroupOut(BaseModel):
@@ -284,6 +369,7 @@ class ExpenseOut(BaseModel):
     items: list[ItemSplitOut]
     shares: dict[str, int]
     balances: dict[str, int]
+    created_by_user_id: str | None
     created_at: datetime
 
 
@@ -303,6 +389,9 @@ class ExpenseSummaryOut(BaseModel):
     corrects_expense_id: str | None
     superseded_by_id: str | None
     is_active: bool
+    transcript: str
+    created_by_user_id: str | None
+    deleted_at: datetime | None
     created_at: datetime
 
 

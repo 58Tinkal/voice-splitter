@@ -15,6 +15,8 @@ from backend.main import create_app
 from backend.schemas import VoiceExpenseResponse
 from backend.tests.conftest import (
     HINGLISH_BILL_TRANSCRIPT,
+    TEST_EMAIL,
+    TEST_PASSWORD,
     create_trip_group,
     post_transcript,
 )
@@ -334,6 +336,11 @@ def test_audio_upload_is_transcribed_once_and_replayed_idempotently(tmp_path: Pa
     )
 
     with TestClient(app) as client:
+        signup = client.post(
+            "/api/auth/signup",
+            json={"email": TEST_EMAIL, "password": TEST_PASSWORD},
+        )
+        assert signup.status_code == 201, signup.text
         group_id = create_trip_group(client)["id"]
         audio_bytes = b"fake-webm-audio-bytes"
 

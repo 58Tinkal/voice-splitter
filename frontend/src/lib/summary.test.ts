@@ -7,9 +7,9 @@ const group: GroupState = {
   id: "group-1",
   name: "Goa Trip",
   members: [
-    { id: "m-rahul", name: "Rahul", upi_id: "rahul@upi" },
-    { id: "m-priya", name: "Priya", upi_id: "priya@upi" },
-    { id: "m-aman", name: "Aman", upi_id: "aman@upi" },
+    { id: "m-rahul", name: "Rahul", upi_id: "rahul@upi", user_id: null },
+    { id: "m-priya", name: "Priya", upi_id: "priya@upi", user_id: null },
+    { id: "m-aman", name: "Aman", upi_id: "aman@upi", user_id: null },
   ],
   balances: [
     { member_id: "m-rahul", name: "Rahul", upi_id: "rahul@upi", balance_paise: 75_000 },

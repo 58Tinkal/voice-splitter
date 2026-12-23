@@ -1,18 +1,27 @@
 import { formatDateTime, shortId } from "../lib/format";
 import { formatPaise } from "../lib/money";
 import type { ExpenseSummary } from "../types";
-import { ReceiptIcon } from "./Icons";
+import { PencilIcon, ReceiptIcon, TrashIcon } from "./Icons";
 
 interface ExpenseListProps {
   expenses: ExpenseSummary[];
+  currentUserId: string;
+  onEdit: (expense: ExpenseSummary) => void;
+  onDelete: (expense: ExpenseSummary) => void;
 }
 
 function ExpenseCard({
   expense,
   byId,
+  currentUserId,
+  onEdit,
+  onDelete,
 }: {
   expense: ExpenseSummary;
   byId: Map<string, ExpenseSummary>;
+  currentUserId: string;
+  onEdit: (expense: ExpenseSummary) => void;
+  onDelete: (expense: ExpenseSummary) => void;
 }) {
   const corrected = expense.corrects_expense_id
     ? byId.get(expense.corrects_expense_id)
@@ -21,13 +30,17 @@ function ExpenseCard({
     ? byId.get(expense.superseded_by_id)
     : undefined;
   const active = expense.is_active;
+  const deleted = expense.deleted_at !== null;
+  const canModify = active && !deleted && expense.created_by_user_id === currentUserId;
 
   return (
     <article
       className={`rounded-3xl border p-4 transition sm:p-5 ${
         active
           ? "border-white/80 bg-white/80 shadow-card backdrop-blur-sm"
-          : "border-ink/5 bg-white/40 backdrop-blur-sm"
+          : deleted
+            ? "border-rose-100 bg-rose-50/35 backdrop-blur-sm"
+            : "border-ink/5 bg-white/40 backdrop-blur-sm"
       }`}
     >
       <div className="flex items-start justify-between gap-3">
@@ -35,15 +48,19 @@ function ExpenseCard({
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`badge ${
-                active ? "bg-sea-100 text-sea-800" : "bg-paper-deep text-ink/45"
+                active
+                  ? "bg-sea-100 text-sea-800"
+                  : deleted
+                    ? "bg-rose-100 text-rose-700"
+                    : "bg-paper-deep text-ink/45"
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  active ? "bg-sea-500" : "bg-ink/25"
+                  active ? "bg-sea-500" : deleted ? "bg-rose-400" : "bg-ink/25"
                 }`}
               />
-              {active ? "Active" : "Superseded"}
+              {active ? "Active" : deleted ? "Deleted" : "Superseded"}
             </span>
             {expense.is_correction ? (
               <span className="badge bg-sun-soft text-amber-800">Correction</span>
@@ -78,18 +95,51 @@ function ExpenseCard({
             Corrects {corrected ? `v${corrected.version}` : `#${shortId(expense.corrects_expense_id)}`}
           </span>
         ) : null}
-        {!active ? (
+        {deleted ? (
+          <span>Deleted · removed from balances and kept for audit history</span>
+        ) : !active ? (
           <span>
             Replaced{replacement ? ` by v${replacement.version}` : " and kept for audit history"}
           </span>
         ) : null}
         <span className="font-mono text-[11px] text-ink/35">#{shortId(expense.id)}</span>
       </div>
+
+      {canModify ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink/5 pt-3">
+          <button
+            type="button"
+            onClick={() => onEdit(expense)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-ink/10 bg-white/85 px-2.5 py-1.5 text-xs font-semibold text-ink/65 transition hover:border-sea-600/30 hover:text-sea-800 active:scale-[0.98]"
+            aria-label={`Edit ${expense.merchant ?? "shared bill"}`}
+          >
+            <PencilIcon className="h-3.5 w-3.5" />
+            Edit bill
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(expense)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200/70 bg-white/85 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-50 active:scale-[0.98]"
+            aria-label={`Delete ${expense.merchant ?? "shared bill"}`}
+          >
+            <TrashIcon className="h-3.5 w-3.5" />
+            Delete
+          </button>
+          <span className="text-[11px] font-medium text-ink/35">
+            Only you can change this bill
+          </span>
+        </div>
+      ) : null}
     </article>
   );
 }
 
-export function ExpenseList({ expenses }: ExpenseListProps) {
+export function ExpenseList({
+  expenses,
+  currentUserId,
+  onEdit,
+  onDelete,
+}: ExpenseListProps) {
   if (expenses.length === 0) {
     return (
       <section className="card p-8 text-center">
@@ -107,7 +157,7 @@ export function ExpenseList({ expenses }: ExpenseListProps) {
 
   const byId = new Map(expenses.map((expense) => [expense.id, expense]));
   const active = expenses.filter((expense) => expense.is_active).slice().reverse();
-  const superseded = expenses.filter((expense) => !expense.is_active).slice().reverse();
+  const inactive = expenses.filter((expense) => !expense.is_active).slice().reverse();
 
   return (
     <div className="space-y-5">
@@ -127,26 +177,40 @@ export function ExpenseList({ expenses }: ExpenseListProps) {
         ) : (
           <div className="space-y-3">
             {active.map((expense) => (
-              <ExpenseCard key={expense.id} expense={expense} byId={byId} />
+              <ExpenseCard
+                key={expense.id}
+                expense={expense}
+                byId={byId}
+                currentUserId={currentUserId}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
             ))}
           </div>
         )}
       </section>
 
-      {superseded.length > 0 ? (
+      {inactive.length > 0 ? (
         <section>
           <div className="mb-2.5 flex items-center justify-between px-1">
             <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-ink/70">
-              Superseded
+              History
               <span className="rounded-full bg-paper-deep px-2 py-0.5 text-xs font-bold text-ink/50">
-                {superseded.length}
+                {inactive.length}
               </span>
             </h2>
-            <p className="text-xs text-ink/40">Kept for audit history</p>
+            <p className="text-xs text-ink/40">Superseded and deleted bills stay for audit</p>
           </div>
           <div className="space-y-3">
-            {superseded.map((expense) => (
-              <ExpenseCard key={expense.id} expense={expense} byId={byId} />
+            {inactive.map((expense) => (
+              <ExpenseCard
+                key={expense.id}
+                expense={expense}
+                byId={byId}
+                currentUserId={currentUserId}
+                onEdit={onEdit}
+                onDelete={onDelete}
+              />
             ))}
           </div>
         </section>

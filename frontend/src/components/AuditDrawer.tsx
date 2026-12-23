@@ -4,7 +4,14 @@ import { api, getErrorMessage } from "../api/client";
 import { formatDateTime, shortId } from "../lib/format";
 import { formatPaise } from "../lib/money";
 import type { AuditLog, GroupState } from "../types";
-import { AlertIcon, HistoryIcon, PlusIcon, RefreshIcon, XIcon } from "./Icons";
+import {
+  AlertIcon,
+  HistoryIcon,
+  PlusIcon,
+  RefreshIcon,
+  TrashIcon,
+  XIcon,
+} from "./Icons";
 
 interface AuditDrawerProps {
   open: boolean;
@@ -22,6 +29,7 @@ interface AuditSnapshot {
   is_active?: boolean;
   corrects_expense_id?: string | null;
   superseded_by_id?: string | null;
+  deleted_at?: string | null;
   shares?: Record<string, number>;
 }
 
@@ -45,6 +53,12 @@ function actionLabel(action: string): string {
   }
   if (action === "expense_corrected") {
     return "Expense corrected";
+  }
+  if (action === "expense_edited") {
+    return "Expense edited";
+  }
+  if (action === "expense_deleted") {
+    return "Expense deleted";
   }
   return action.replace(/_/g, " ");
 }
@@ -89,7 +103,10 @@ function AuditEntry({
 }) {
   const oldSnapshot = snapshotOf(entry.old_values);
   const newSnapshot = snapshotOf(entry.new_values);
-  const isCorrection = entry.action === "expense_corrected";
+  const isCorrection =
+    entry.action === "expense_corrected" || entry.action === "expense_edited";
+  const isDeletion = entry.action === "expense_deleted";
+  const version = newSnapshot?.version ?? oldSnapshot?.version;
   const sourceLabel =
     entry.source === "audio" ? "Voice" : entry.source === "text" ? "Transcript" : "Unknown";
 
@@ -99,10 +116,16 @@ function AuditEntry({
         <div className="flex min-w-0 items-start gap-2.5">
           <span
             className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-2xl ${
-              isCorrection ? "bg-sun-soft text-amber-800" : "bg-sea-100 text-sea-800"
+              isDeletion
+                ? "bg-rose-50 text-rose-700"
+                : isCorrection
+                  ? "bg-sun-soft text-amber-800"
+                  : "bg-sea-100 text-sea-800"
             }`}
           >
-            {isCorrection ? (
+            {isDeletion ? (
+              <TrashIcon className="h-4 w-4" />
+            ) : isCorrection ? (
               <HistoryIcon className="h-4 w-4" />
             ) : (
               <PlusIcon className="h-4 w-4" />
@@ -115,10 +138,8 @@ function AuditEntry({
             </p>
           </div>
         </div>
-        {typeof newSnapshot?.version === "number" ? (
-          <span className="badge shrink-0 bg-paper-deep text-ink/60">
-            v{newSnapshot.version}
-          </span>
+        {typeof version === "number" ? (
+          <span className="badge shrink-0 bg-paper-deep text-ink/60">v{version}</span>
         ) : null}
       </div>
 
@@ -134,6 +155,20 @@ function AuditEntry({
           <p className="mt-1 text-xs text-ink/50">
             v{oldSnapshot.version ?? "?"} superseded by v{newSnapshot.version ?? "?"}
             {oldSnapshot.is_active === false ? " · old bill marked inactive" : ""}
+          </p>
+        </div>
+      ) : isDeletion && oldSnapshot ? (
+        <div className="mt-3 rounded-2xl border border-rose-200/70 bg-rose-50/60 p-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-semibold text-ink/45 line-through decoration-ink/25">
+              {snapshotTotal(oldSnapshot)}
+            </span>
+            <span className="text-xs font-semibold text-rose-700">
+              removed from balances
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-ink/50">
+            v{oldSnapshot.version ?? "?"} deleted by its creator · kept in audit history
           </p>
         </div>
       ) : newSnapshot ? (

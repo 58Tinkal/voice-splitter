@@ -1,13 +1,23 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { getErrorMessage } from "../api/client";
-import type { GroupCreatePayload } from "../types";
-import { AlertIcon, BrandMark, PlusIcon, SparklesIcon, TrashIcon, UsersIcon } from "./Icons";
+import { api, getErrorMessage } from "../api/client";
+import type { GroupCreatePayload, MemberSuggestion } from "../types";
+import {
+  AlertIcon,
+  BrandMark,
+  CheckIcon,
+  PlusIcon,
+  SparklesIcon,
+  TrashIcon,
+  UsersIcon,
+} from "./Icons";
 
 interface MemberDraft {
   id: number;
   name: string;
   upiId: string;
+  userId: string | null;
+  emailHint: string | null;
 }
 
 interface GroupSetupProps {
@@ -17,6 +27,7 @@ interface GroupSetupProps {
 
 const UPI_ID_PATTERN = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/;
 const MAX_MEMBERS = 50;
+const SUGGESTION_DEBOUNCE_MS = 200;
 
 function validateDraft(groupName: string, members: MemberDraft[]): string | null {
   if (!groupName.trim()) {
@@ -29,6 +40,7 @@ function validateDraft(groupName: string, members: MemberDraft[]): string | null
     return "Add at least one member.";
   }
   const seen = new Set<string>();
+  const seenUserIds = new Set<string>();
   for (const [index, member] of members.entries()) {
     const name = member.name.trim();
     if (!name) {
@@ -42,6 +54,12 @@ function validateDraft(groupName: string, members: MemberDraft[]): string | null
       return `Member names must be unique — "${name}" appears twice.`;
     }
     seen.add(key);
+    if (member.userId) {
+      if (seenUserIds.has(member.userId)) {
+        return `Each registered user can only be added once — "${name}" is already in the group.`;
+      }
+      seenUserIds.add(member.userId);
+    }
     const upi = member.upiId.trim();
     if (upi && !UPI_ID_PATTERN.test(upi)) {
       return `UPI ID for ${name} should look like name@bank.`;
@@ -55,18 +73,112 @@ export function GroupSetup({ onCreate, onCancel }: GroupSetupProps) {
   const makeDraft = (): MemberDraft => {
     const id = nextDraftId.current;
     nextDraftId.current += 1;
-    return { id, name: "", upiId: "" };
+    return { id, name: "", upiId: "", userId: null, emailHint: null };
   };
 
   const [groupName, setGroupName] = useState("");
   const [members, setMembers] = useState<MemberDraft[]>(() => [makeDraft(), makeDraft()]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [activeSuggestionId, setActiveSuggestionId] = useState<number | null>(null);
+  const [suggestionQuery, setSuggestionQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<MemberSuggestion[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const suggestionRequestRef = useRef(0);
 
-  const updateMember = (id: number, field: "name" | "upiId", value: string) => {
+  const closeSuggestions = () => {
+    suggestionRequestRef.current += 1;
+    setActiveSuggestionId(null);
+    setSuggestionQuery("");
+    setSuggestions([]);
+    setLoadingSuggestions(false);
+  };
+
+  useEffect(() => {
+    if (activeSuggestionId === null) {
+      suggestionRequestRef.current += 1;
+      return;
+    }
+    const query = suggestionQuery.trim();
+    if (!query) {
+      suggestionRequestRef.current += 1;
+      setSuggestions([]);
+      setLoadingSuggestions(false);
+      return;
+    }
+
+    const requestId = ++suggestionRequestRef.current;
+    setLoadingSuggestions(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchMemberSuggestions(query)
+        .then((results) => {
+          if (requestId !== suggestionRequestRef.current) {
+            return;
+          }
+          setSuggestions(results);
+        })
+        .catch(() => {
+          if (requestId !== suggestionRequestRef.current) {
+            return;
+          }
+          setSuggestions([]);
+        })
+        .finally(() => {
+          if (requestId === suggestionRequestRef.current) {
+            setLoadingSuggestions(false);
+          }
+        });
+    }, SUGGESTION_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [activeSuggestionId, suggestionQuery]);
+
+  useEffect(() => {
+    if (
+      activeSuggestionId !== null &&
+      !members.some((member) => member.id === activeSuggestionId)
+    ) {
+      closeSuggestions();
+    }
+  }, [activeSuggestionId, members]);
+
+  const updateMember = (id: number, field: "upiId", value: string) => {
     setMembers((current) =>
       current.map((member) => (member.id === id ? { ...member, [field]: value } : member)),
     );
+  };
+
+  const updateMemberName = (id: number, value: string) => {
+    setMembers((current) =>
+      current.map((member) =>
+        member.id === id
+          ? { ...member, name: value, userId: null, emailHint: null }
+          : member,
+      ),
+    );
+    setActiveSuggestionId(id);
+    setSuggestionQuery(value);
+  };
+
+  const selectSuggestion = (memberId: number, suggestion: MemberSuggestion) => {
+    setMembers((current) =>
+      current.map((member) =>
+        member.id === memberId
+          ? {
+              ...member,
+              name: suggestion.name,
+              upiId: member.upiId.trim() || suggestion.upi_id || "",
+              userId: suggestion.user_id,
+              emailHint: suggestion.email_hint,
+            }
+          : member,
+      ),
+    );
+    setError(null);
+    closeSuggestions();
   };
 
   const addMember = () => {
@@ -79,6 +191,9 @@ export function GroupSetup({ onCreate, onCancel }: GroupSetupProps) {
   };
 
   const removeMember = (id: number) => {
+    if (id === activeSuggestionId) {
+      closeSuggestions();
+    }
     setMembers((current) => (current.length > 1 ? current.filter((member) => member.id !== id) : current));
   };
 
@@ -95,11 +210,13 @@ export function GroupSetup({ onCreate, onCancel }: GroupSetupProps) {
       members: members.map((member) => ({
         name: member.name.trim(),
         upi_id: member.upiId.trim() || null,
+        user_id: member.userId,
       })),
     };
 
     setSubmitting(true);
     setError(null);
+    closeSuggestions();
     try {
       await onCreate(payload);
     } catch (caught) {
@@ -123,7 +240,8 @@ export function GroupSetup({ onCreate, onCancel }: GroupSetupProps) {
                 Who&apos;s splitting?
               </h1>
               <p className="mt-2 max-w-lg text-sm leading-relaxed text-ink/60 sm:text-base">
-                Name your group and add the people sharing bills. Add a UPI ID to turn
+                Name your group and add the people sharing bills. Type a name to pick a
+                registered user — they join the group automatically. Add a UPI ID to turn
                 every settlement into a one-tap payment link.
               </p>
             </div>
@@ -195,7 +313,7 @@ export function GroupSetup({ onCreate, onCancel }: GroupSetupProps) {
                       </button>
                     </div>
                     <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
-                      <div>
+                      <div className="relative">
                         <label htmlFor={`member-name-${member.id}`} className="sr-only">
                           Member {index + 1} name
                         </label>
@@ -203,13 +321,82 @@ export function GroupSetup({ onCreate, onCancel }: GroupSetupProps) {
                           id={`member-name-${member.id}`}
                           type="text"
                           value={member.name}
-                          onChange={(event) => updateMember(member.id, "name", event.target.value)}
+                          onChange={(event) => updateMemberName(member.id, event.target.value)}
+                          onFocus={() => {
+                            if (member.name.trim() && !member.userId) {
+                              setActiveSuggestionId(member.id);
+                              setSuggestionQuery(member.name);
+                            }
+                          }}
+                          onBlur={closeSuggestions}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              closeSuggestions();
+                            }
+                          }}
                           placeholder="Name"
                           autoComplete="off"
                           maxLength={80}
                           disabled={submitting}
+                          aria-autocomplete="list"
+                          aria-expanded={
+                            activeSuggestionId === member.id && Boolean(suggestionQuery.trim())
+                          }
                           className="field py-2.5"
                         />
+                        {member.userId ? (
+                          <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-sea-700">
+                            <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">
+                              Registered user
+                              {member.emailHint ? ` · ${member.emailHint}` : ""} — added
+                              automatically
+                            </span>
+                          </p>
+                        ) : null}
+                        {activeSuggestionId === member.id && suggestionQuery.trim() ? (
+                          <div className="absolute left-0 right-0 z-20 mt-1.5 overflow-hidden rounded-2xl border border-ink/10 bg-white shadow-xl">
+                            {loadingSuggestions ? (
+                              <p className="px-3.5 py-2.5 text-xs text-ink/50">
+                                Searching registered users…
+                              </p>
+                            ) : suggestions.length > 0 ? (
+                              <ul className="max-h-56 overflow-y-auto py-1" role="listbox">
+                                {suggestions.map((suggestion) => (
+                                  <li key={suggestion.key}>
+                                    <button
+                                      type="button"
+                                      role="option"
+                                      aria-selected={false}
+                                      onMouseDown={(event) => event.preventDefault()}
+                                      onClick={() => selectSuggestion(member.id, suggestion)}
+                                      className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left transition hover:bg-sea-50"
+                                    >
+                                      <span className="min-w-0">
+                                        <span className="block truncate text-sm font-semibold text-ink">
+                                          {suggestion.name}
+                                        </span>
+                                        <span className="block truncate text-[11px] text-ink/50">
+                                          {suggestion.kind === "user"
+                                            ? `Registered user${suggestion.email_hint ? ` · ${suggestion.email_hint}` : ""}`
+                                            : `Saved contact${suggestion.upi_id ? ` · ${suggestion.upi_id}` : ""}`}
+                                        </span>
+                                      </span>
+                                      <span className="shrink-0 text-[11px] font-bold uppercase tracking-wide text-sea-700">
+                                        {suggestion.kind === "user" ? "Add & share" : "Use"}
+                                      </span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="px-3.5 py-2.5 text-xs leading-relaxed text-ink/50">
+                                No matching registered user — this name will be added as a new
+                                member.
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
                       </div>
                       <div>
                         <label htmlFor={`member-upi-${member.id}`} className="sr-only">

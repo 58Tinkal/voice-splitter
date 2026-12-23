@@ -1,8 +1,14 @@
 import type {
   AuditLog,
+  AuthPayload,
+  ExpenseUpdatePayload,
   GroupCreatePayload,
   GroupOut,
   GroupState,
+  MemberSuggestion,
+  SignupPayload,
+  User,
+  VoiceExpenseResponse,
 } from "../types";
 
 export type FetchLike = typeof fetch;
@@ -78,7 +84,10 @@ export async function requestJson<T>(
 ): Promise<{ data: T; response: Response }> {
   let response: Response;
   try {
-    response = await fetcher(path, init);
+    response = await fetcher(path, {
+      ...init,
+      credentials: init?.credentials ?? "same-origin",
+    });
   } catch {
     throw new NetworkError();
   }
@@ -94,6 +103,13 @@ export async function requestJson<T>(
   }
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      typeof window !== "undefined" &&
+      !path.startsWith("/api/auth/")
+    ) {
+      window.dispatchEvent(new Event("voice-splitter:unauthorized"));
+    }
     throw new ApiError(
       detailFromPayload(payload, `Request failed with status ${response.status}`),
       response.status,
@@ -104,12 +120,59 @@ export async function requestJson<T>(
 }
 
 export const api = {
+  async signup(payload: SignupPayload): Promise<User> {
+    const { data } = await requestJson<User>("/api/auth/signup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return data;
+  },
+
+  async login(payload: AuthPayload): Promise<User> {
+    const { data } = await requestJson<User>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return data;
+  },
+
+  async logout(): Promise<void> {
+    await requestJson<{ status: string }>("/api/auth/logout", { method: "POST" });
+  },
+
+  async me(): Promise<User> {
+    const { data } = await requestJson<User>("/api/auth/me");
+    return data;
+  },
+
+  async listGroups(): Promise<GroupOut[]> {
+    const { data } = await requestJson<GroupOut[]>("/api/groups");
+    return data;
+  },
+
+  async searchMemberSuggestions(query: string): Promise<MemberSuggestion[]> {
+    const { data } = await requestJson<MemberSuggestion[]>(
+      `/api/member-suggestions?q=${encodeURIComponent(query)}`,
+    );
+    return data;
+  },
+
   async createGroup(payload: GroupCreatePayload): Promise<GroupOut> {
     const { data } = await requestJson<GroupOut>("/api/groups", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    return data;
+  },
+
+  async joinGroup(groupId: string): Promise<GroupOut> {
+    const { data } = await requestJson<GroupOut>(
+      `/api/groups/${encodeURIComponent(groupId)}/join`,
+      { method: "POST" },
+    );
     return data;
   },
 
@@ -123,6 +186,30 @@ export const api = {
   async getAudit(groupId: string): Promise<AuditLog[]> {
     const { data } = await requestJson<AuditLog[]>(
       `/api/groups/${encodeURIComponent(groupId)}/audit`,
+    );
+    return data;
+  },
+
+  async updateExpense(
+    groupId: string,
+    expenseId: string,
+    payload: ExpenseUpdatePayload,
+  ): Promise<VoiceExpenseResponse> {
+    const { data } = await requestJson<VoiceExpenseResponse>(
+      `/api/groups/${encodeURIComponent(groupId)}/expenses/${encodeURIComponent(expenseId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async deleteExpense(groupId: string, expenseId: string): Promise<GroupState> {
+    const { data } = await requestJson<GroupState>(
+      `/api/groups/${encodeURIComponent(groupId)}/expenses/${encodeURIComponent(expenseId)}`,
+      { method: "DELETE" },
     );
     return data;
   },

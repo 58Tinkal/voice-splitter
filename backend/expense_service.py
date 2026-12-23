@@ -15,17 +15,20 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.auth import mask_email, user_display_name
 from backend.models import (
     AuditLog,
     Expense,
     ExpenseItem,
     Group,
+    GroupMembership,
     IdempotencyKey,
     Member,
+    User,
 )
 from backend.schemas import GroupCreate, ParsedExpense
 from backend.splitter import Item as SplitterItem
@@ -40,12 +43,28 @@ class GroupNotFoundError(ExpenseServiceError):
     """The requested group does not exist."""
 
 
+class GroupForbiddenError(ExpenseServiceError):
+    """The logged-in user is not the group owner or a joined member."""
+
+
 class ExpenseValidationError(ExpenseServiceError):
     """Extracted expense data cannot be resolved into a valid split."""
 
 
 class IdempotencyConflictError(ExpenseServiceError):
     """An Idempotency-Key was reused with a different request payload."""
+
+
+class ExpenseNotFoundError(ExpenseServiceError):
+    """The requested expense does not exist in the group."""
+
+
+class ExpenseForbiddenError(ExpenseServiceError):
+    """The logged-in user is not allowed to change this expense."""
+
+
+class ExpenseConflictError(ExpenseServiceError):
+    """The expense changed or cannot accept the requested edit/delete."""
 
 
 @dataclass(frozen=True)
@@ -111,7 +130,11 @@ def build_upi_link(upi_id: str | None, amount_paise: int) -> str | None:
 
 
 def compute_request_hash(
-    group_id: str, *, transcript: str | None = None, audio_sha256: str | None = None
+    group_id: str,
+    *,
+    transcript: str | None = None,
+    audio_sha256: str | None = None,
+    user_id: str | None = None,
 ) -> str:
     if audio_sha256 is not None:
         payload: dict[str, Any] = {
@@ -121,6 +144,8 @@ def compute_request_hash(
         }
     else:
         payload = {"group_id": group_id, "kind": "transcript", "transcript": transcript}
+    if user_id is not None:
+        payload["user_id"] = user_id
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -130,28 +155,231 @@ def compute_request_hash(
 # ---------------------------------------------------------------------------
 
 
-def create_group(session: Session, payload: GroupCreate) -> Group:
-    group = Group(name=payload.name)
+def create_group(
+    session: Session, payload: GroupCreate, *, owner_user_id: str | None = None
+) -> Group:
+    requested_user_ids = {
+        member.user_id for member in payload.members if member.user_id
+    }
+    users_by_id: dict[str, User] = {}
+    if requested_user_ids:
+        users_by_id = {
+            user.id: user
+            for user in session.scalars(
+                select(User).where(User.id.in_(requested_user_ids))
+            ).all()
+        }
+        if len(users_by_id) != len(requested_user_ids):
+            raise ExpenseValidationError(
+                "one or more selected users no longer exist"
+            )
+
+    group = Group(name=payload.name, owner_user_id=owner_user_id)
+    linked_member_user_ids: set[str] = set()
+    seen_user_ids: set[str] = set()
+    seen_member_keys: set[str] = set()
     for index, member_payload in enumerate(payload.members):
-        name = normalize_name(member_payload.name)
+        linked_user = (
+            users_by_id.get(member_payload.user_id)
+            if member_payload.user_id
+            else None
+        )
+        if linked_user is not None:
+            if linked_user.id in seen_user_ids:
+                raise ExpenseValidationError(
+                    "each registered user can only be added once"
+                )
+            seen_user_ids.add(linked_user.id)
+        name = normalize_name(
+            user_display_name(linked_user)
+            if linked_user is not None
+            else member_payload.name
+        )
+        member_key = name_key(name)
+        if member_key in seen_member_keys:
+            raise ExpenseValidationError(f"duplicate member name: {name!r}")
+        seen_member_keys.add(member_key)
         group.members.append(
             Member(
                 name=name,
-                name_key=name_key(name),
+                name_key=member_key,
+                user_id=linked_user.id if linked_user is not None else None,
                 upi_id=member_payload.upi_id,
                 sort_order=index,
             )
         )
+        if linked_user is not None and linked_user.id != owner_user_id:
+            linked_member_user_ids.add(linked_user.id)
+
     session.add(group)
-    session.commit()
+    try:
+        session.flush()
+        for linked_user_id in sorted(linked_member_user_ids):
+            session.add(
+                GroupMembership(group_id=group.id, user_id=linked_user_id)
+            )
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise
     session.refresh(group)
     return group
+
+
+def _escape_like(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+
+
+def search_member_suggestions(
+    session: Session, *, user_id: str, query: str, limit: int = 10
+) -> list[dict[str, Any]]:
+    """Suggest registered users and existing contacts for new group members."""
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    pattern = f"%{_escape_like(cleaned)}%"
+    results: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    users_by_name_key: dict[str, dict[str, Any]] = {}
+
+    users = session.scalars(
+        select(User)
+        .where(func.coalesce(User.name, User.email).ilike(pattern, escape="\\"))
+        .order_by(func.lower(func.coalesce(User.name, User.email)).asc(), User.id.asc())
+        .limit(limit)
+    ).all()
+    for user in users:
+        display_name = user_display_name(user)
+        entry = {
+            "key": f"user:{user.id}",
+            "kind": "user",
+            "user_id": user.id,
+            "name": display_name,
+            "email_hint": mask_email(user.email),
+            "upi_id": None,
+        }
+        results.append(entry)
+        seen_keys.add(entry["key"])
+        users_by_name_key[name_key(display_name)] = entry
+
+    accessible_group_ids = select(Group.id).where(
+        or_(
+            Group.owner_user_id == user_id,
+            Group.id.in_(
+                select(GroupMembership.group_id).where(
+                    GroupMembership.user_id == user_id
+                )
+            ),
+        )
+    )
+    contact_rows = session.execute(
+        select(Member.name, Member.upi_id)
+        .where(
+            Member.group_id.in_(accessible_group_ids),
+            Member.user_id.is_(None),
+            Member.name.ilike(pattern, escape="\\"),
+        )
+        .order_by(func.lower(Member.name).asc(), Member.name.asc())
+        .limit(limit * 2)
+    ).all()
+    for raw_name, raw_upi in contact_rows:
+        contact_name = normalize_name(raw_name)
+        key = name_key(contact_name)
+        if key in users_by_name_key:
+            existing = users_by_name_key[key]
+            if existing["upi_id"] is None and raw_upi:
+                existing["upi_id"] = raw_upi
+            continue
+        contact_key = f"contact:{key}"
+        if contact_key in seen_keys:
+            continue
+        if len(results) >= limit:
+            break
+        results.append(
+            {
+                "key": contact_key,
+                "kind": "contact",
+                "user_id": None,
+                "name": contact_name,
+                "email_hint": None,
+                "upi_id": raw_upi,
+            }
+        )
+        seen_keys.add(contact_key)
+
+    return results[:limit]
 
 
 def get_group(session: Session, group_id: str) -> Group:
     group = session.get(Group, group_id)
     if group is None:
         raise GroupNotFoundError(f"group {group_id!r} was not found")
+    return group
+
+
+def list_groups(session: Session, user_id: str) -> list[Group]:
+    """List groups owned by or joined by a user."""
+    joined_group_ids = select(GroupMembership.group_id).where(
+        GroupMembership.user_id == user_id
+    )
+    return list(
+        session.scalars(
+            select(Group)
+            .where(
+                or_(
+                    Group.owner_user_id == user_id,
+                    Group.id.in_(joined_group_ids),
+                )
+            )
+            .order_by(Group.created_at.desc(), Group.id.desc())
+        ).all()
+    )
+
+
+def assert_group_access(session: Session, group: Group, *, user_id: str) -> None:
+    """Require the user to be the group owner or a joined member."""
+    if group.owner_user_id == user_id:
+        return
+    membership_id = session.scalar(
+        select(GroupMembership.id).where(
+            GroupMembership.group_id == group.id,
+            GroupMembership.user_id == user_id,
+        )
+    )
+    if membership_id is None:
+        raise GroupForbiddenError("you do not have access to this group")
+
+
+def join_group(session: Session, group_id: str, *, user_id: str) -> Group:
+    """Join a group via its private link; repeated joins are idempotent."""
+    group = session.get(Group, group_id)
+    if group is None:
+        raise GroupNotFoundError(f"group {group_id!r} was not found")
+    if group.owner_user_id == user_id:
+        return group
+
+    existing = session.scalar(
+        select(GroupMembership).where(
+            GroupMembership.group_id == group.id,
+            GroupMembership.user_id == user_id,
+        )
+    )
+    if existing is not None:
+        return group
+
+    session.add(GroupMembership(group_id=group.id, user_id=user_id))
+    try:
+        session.commit()
+    except IntegrityError:
+        # Another request joined the same group concurrently; joining is idempotent.
+        session.rollback()
+        group = session.get(Group, group_id)
+        if group is None:
+            raise GroupNotFoundError(f"group {group_id!r} was not found")
     return group
 
 
@@ -429,6 +657,8 @@ def _expense_snapshot(expense: Expense, members_by_id: dict[str, Member]) -> dic
         "corrects_expense_id": expense.corrects_expense_id,
         "is_active": expense.is_active,
         "superseded_by_id": expense.superseded_by_id,
+        "created_by_user_id": expense.created_by_user_id,
+        "deleted_at": _iso_utc(expense.deleted_at) if expense.deleted_at else None,
         "shares": json.loads(expense.shares_json),
         "items": items,
     }
@@ -443,7 +673,7 @@ def _resolve_correction_target(
             raise ExpenseValidationError(
                 f"target_expense_id {parsed.target_expense_id!r} was not found in this group"
             )
-        if not target.is_active:
+        if not target.is_active or target.deleted_at is not None:
             raise ExpenseValidationError(
                 "target expense has already been superseded by a newer correction"
             )
@@ -451,7 +681,11 @@ def _resolve_correction_target(
 
     target = session.scalars(
         select(Expense)
-        .where(Expense.group_id == group.id, Expense.is_active.is_(True))
+        .where(
+            Expense.group_id == group.id,
+            Expense.is_active.is_(True),
+            Expense.deleted_at.is_(None),
+        )
         .order_by(Expense.created_at.desc(), Expense.id.desc())
         .limit(1)
     ).first()
@@ -462,12 +696,58 @@ def _resolve_correction_target(
     return target
 
 
+def _assert_can_modify(expense: Expense, user_id: str | None) -> None:
+    if user_id is None or expense.created_by_user_id != user_id:
+        raise ExpenseForbiddenError("only the user who created this expense can change it")
+
+
+def get_expense_for_update(
+    session: Session,
+    group: Group,
+    expense_id: str,
+    *,
+    user_id: str | None,
+    expected_version: int | None = None,
+    lock: bool = False,
+) -> Expense:
+    if lock:
+        expense = session.scalars(
+            select(Expense).where(Expense.id == expense_id).with_for_update()
+        ).first()
+    else:
+        expense = session.get(Expense, expense_id)
+    if expense is None or expense.group_id != group.id:
+        raise ExpenseNotFoundError(f"expense {expense_id!r} was not found in this group")
+    _assert_can_modify(expense, user_id)
+    if expense.deleted_at is not None:
+        raise ExpenseConflictError("deleted expenses cannot be edited")
+    if not expense.is_active:
+        raise ExpenseConflictError("only the active version of an expense can be edited")
+    if expected_version is not None and expense.version != expected_version:
+        raise ExpenseConflictError(
+            "expense changed since it was loaded; refresh and try again"
+        )
+    return expense
+
+
+def prepare_expense_update(
+    group: Group, expense: Expense, parsed: ParsedExpense
+) -> PreparedExpense:
+    """Treat extracted content as a full replacement of the target expense."""
+    replacement = parsed.model_copy(
+        update={"is_correction": True, "target_expense_id": expense.id}
+    )
+    return prepare_expense(group, replacement)
+
+
 def persist_expense(
     session: Session,
     prepared: PreparedExpense,
     *,
     transcript: str,
     source: str,
+    created_by_user_id: str | None = None,
+    audit_action: str | None = None,
 ) -> Expense:
     """Write expense, items, supersession, and audit snapshot in one flush."""
     group = prepared.group
@@ -477,6 +757,7 @@ def persist_expense(
     old_snapshot: dict[str, Any] | None = None
     if prepared.parsed.is_correction:
         target = _resolve_correction_target(session, group, prepared.parsed)
+        _assert_can_modify(target, created_by_user_id)
         old_snapshot = _expense_snapshot(target, members_by_id)
         version = target.version + 1
     else:
@@ -494,6 +775,7 @@ def persist_expense(
         version=version,
         is_active=True,
         superseded_by_id=None,
+        created_by_user_id=created_by_user_id,
         extraction_json=prepared.parsed.model_dump_json(),
         shares_json=_json_dumps(
             {member_id: amount for member_id, amount in prepared.shares_by_member_id.items()}
@@ -524,12 +806,14 @@ def persist_expense(
         target.superseded_by_id = expense.id
 
     new_snapshot = _expense_snapshot(expense, members_by_id)
+    if audit_action is None:
+        audit_action = "expense_corrected" if target is not None else "expense_created"
     session.add(
         AuditLog(
             group_id=group.id,
             expense_id=expense.id,
             target_expense_id=target.id if target is not None else None,
-            action="expense_corrected" if target is not None else "expense_created",
+            action=audit_action,
             transcript=transcript,
             source=source,
             old_values_json=_json_dumps(old_snapshot) if old_snapshot is not None else None,
@@ -537,6 +821,43 @@ def persist_expense(
         )
     )
     session.flush()
+    return expense
+
+
+def delete_expense(
+    session: Session,
+    group: Group,
+    expense_id: str,
+    *,
+    user_id: str | None,
+) -> Expense:
+    """Soft-delete an active expense, preserving audit history and references."""
+    expense = session.get(Expense, expense_id)
+    if expense is None or expense.group_id != group.id:
+        raise ExpenseNotFoundError(f"expense {expense_id!r} was not found in this group")
+    _assert_can_modify(expense, user_id)
+    if expense.deleted_at is not None:
+        raise ExpenseConflictError("expense is already deleted")
+    if not expense.is_active:
+        raise ExpenseConflictError("only the active version of an expense can be deleted")
+
+    members_by_id = _members_by_id(group)
+    expense.is_active = False
+    expense.deleted_at = datetime.now(timezone.utc)
+    old_snapshot = _expense_snapshot(expense, members_by_id)
+    session.add(
+        AuditLog(
+            group_id=group.id,
+            expense_id=expense.id,
+            target_expense_id=None,
+            action="expense_deleted",
+            transcript=expense.transcript,
+            source=expense.source,
+            old_values_json=_json_dumps(old_snapshot),
+            new_values_json=None,
+        )
+    )
+    session.commit()
     return expense
 
 
@@ -649,6 +970,7 @@ def build_voice_expense_response(
             "items": item_rows,
             "shares": _shares_by_name(prepared.shares_by_member_id, members),
             "balances": _shares_by_name(prepared.balances_by_member_id, members),
+            "created_by_user_id": expense.created_by_user_id,
             "created_at": _iso_utc(expense.created_at),
         },
         "balances": balances,
@@ -676,6 +998,9 @@ def build_group_state(session: Session, group: Group) -> dict[str, Any]:
             "corrects_expense_id": expense.corrects_expense_id,
             "superseded_by_id": expense.superseded_by_id,
             "is_active": expense.is_active,
+            "transcript": expense.transcript,
+            "created_by_user_id": expense.created_by_user_id,
+            "deleted_at": _iso_utc(expense.deleted_at) if expense.deleted_at else None,
             "created_at": _iso_utc(expense.created_at),
         }
         for expense in expenses
@@ -685,7 +1010,12 @@ def build_group_state(session: Session, group: Group) -> dict[str, Any]:
         "id": group.id,
         "name": group.name,
         "members": [
-            {"id": member.id, "name": member.name, "upi_id": member.upi_id}
+            {
+                "id": member.id,
+                "name": member.name,
+                "upi_id": member.upi_id,
+                "user_id": member.user_id,
+            }
             for member in group.members
         ],
         "balances": balances,

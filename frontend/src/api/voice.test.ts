@@ -24,6 +24,7 @@ const responseBody: VoiceExpenseResponse = {
     items: [],
     shares: { Rahul: 120_000 },
     balances: { Rahul: 0 },
+    created_by_user_id: "user-1",
     created_at: "2026-12-23T10:00:00Z",
   },
   balances: [],

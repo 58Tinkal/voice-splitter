@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -9,7 +10,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.config import Settings
-from backend.main import create_app
+
+# Importing backend.main creates the module-level app from env/.env.backend.
+# That local file may require an LLM key that tests do not have, so isolate
+# the import from the developer's local environment and restore it afterwards.
+_previous_extractor_mode = os.environ.get("VOICE_EXTRACTOR_MODE")
+os.environ["VOICE_EXTRACTOR_MODE"] = "mock"
+try:
+    from backend.main import create_app
+finally:
+    if _previous_extractor_mode is None:
+        os.environ.pop("VOICE_EXTRACTOR_MODE", None)
+    else:
+        os.environ["VOICE_EXTRACTOR_MODE"] = _previous_extractor_mode
 
 TRIP_MEMBERS = [
     {"name": "Rahul", "upi_id": "rahul@upi"},
@@ -22,16 +35,32 @@ HINGLISH_BILL_TRANSCRIPT = (
     "Aman ko beer se exclude karo. Rahul, Priya, Aman share karenge."
 )
 
+TEST_EMAIL = "tester@example.com"
+TEST_PASSWORD = "correct-horse-battery-staple-42"
+
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
+def app(tmp_path: Path):
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'voice_splitter_test.db'}",
         extractor_mode="mock",
     )
-    app = create_app(settings)
+    return create_app(settings)
+
+
+@pytest.fixture
+def anon_client(app) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def client(anon_client: TestClient) -> TestClient:
+    response = anon_client.post(
+        "/api/auth/signup", json={"email": TEST_EMAIL, "password": TEST_PASSWORD}
+    )
+    assert response.status_code == 201, response.text
+    return anon_client
 
 
 def create_trip_group(client: TestClient, *, name: str = "Goa Trip") -> dict:
