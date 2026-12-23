@@ -50,6 +50,52 @@ export interface MemberUpdatePayload {
   upi_id: string | null;
 }
 
+export interface ParsedItemPayload {
+  name: string;
+  amount_paise: number;
+  excluded: string[];
+  payer_override: string | null;
+  participants: string[] | null;
+}
+
+export interface ParsedExpensePayload {
+  payer_name: string;
+  merchant: string | null;
+  total_paise: number | null;
+  participants: string[];
+  exclusions: string[];
+  items: ParsedItemPayload[];
+  is_correction: boolean;
+  target_expense_id: string | null;
+}
+
+export interface ClarificationOption {
+  id: string;
+  label: string;
+  patch: ParsedExpensePayload;
+}
+
+export interface Clarification {
+  code: string;
+  question: string;
+  options: ClarificationOption[];
+}
+
+export interface ExpenseConfirmPayload {
+  transcript: string;
+  parsed: ParsedExpensePayload;
+}
+
+export interface ClarifyPayload {
+  transcript: string;
+  parsed: ParsedExpensePayload;
+  answer: string;
+}
+
+export interface ClarifyResponse {
+  resolved: ParsedExpensePayload;
+}
+
 export interface GroupOut {
   id: string;
   name: string;

@@ -6,6 +6,7 @@ import { useVoiceSubmission } from "../hooks/useVoiceSubmission";
 import { formatSeconds, shortId } from "../lib/format";
 import { inAppBrowserName } from "../lib/mic";
 import type { GroupState } from "../types";
+import { ClarifyDialog } from "./ClarifyDialog";
 import {
   AlertIcon,
   MicIcon,
@@ -92,7 +93,7 @@ export function VoicePanel({ group, onExpenseCreated }: VoicePanelProps) {
     },
   });
 
-  const { sending, pendingAttempt, error, errorTranscript, submit, retry, discard, clearError } =
+  const { sending, pendingAttempt, error, errorTranscript, clarification, submit, retry, discard, clearError } =
     submission;
   const busy = sending || pendingAttempt !== null;
 
@@ -102,13 +103,13 @@ export function VoicePanel({ group, onExpenseCreated }: VoicePanelProps) {
   }, [group.id]);
 
   useEffect(() => {
-    if (errorTranscript) {
+    if (errorTranscript && !clarification) {
       // The backend returned the transcript with the validation error so the
       // user can fix one word instead of re-recording.
       setTab("text");
       setTranscript(errorTranscript);
     }
-  }, [errorTranscript]);
+  }, [clarification, errorTranscript]);
 
   const recorder = useRecorder({
     disabled: busy,
@@ -519,6 +520,33 @@ export function VoicePanel({ group, onExpenseCreated }: VoicePanelProps) {
           </form>
         )}
       </div>
+
+      {clarification ? (
+        <ClarifyDialog
+          groupId={group.id}
+          transcript={clarification.transcript}
+          parsed={clarification.parsed}
+          clarifications={clarification.clarifications}
+          onSaved={(result) => {
+            clearError();
+            onExpenseCreated(
+              { data: result, replayed: false },
+              {
+                kind: "transcript",
+                groupId: group.id,
+                transcript: "",
+                idempotencyKey: "clarified",
+              },
+            );
+          }}
+          onEditTranscript={(text) => {
+            setTab("text");
+            setTranscript(text);
+            clearError();
+          }}
+          onClose={clearError}
+        />
+      ) : null}
     </section>
   );
 }

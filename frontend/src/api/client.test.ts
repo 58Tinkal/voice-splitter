@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GroupState, User, VoiceExpenseResponse } from "../types";
+import type { GroupState, ParsedExpensePayload, User, VoiceExpenseResponse } from "../types";
 import { api, ApiError, requestJson } from "./client";
 
 const user: User = {
@@ -286,5 +286,62 @@ describe("api client auth and ownership endpoints", () => {
       transcript: "Rahul paid 10.",
     });
     await expect(failure).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("confirms clarification patches, sends answers, and transcribes audio", async () => {
+    const patch = {
+      payer_name: "Rahul",
+      merchant: null,
+      total_paise: 100_000,
+      participants: ["Rahul", "Priya", "Aman"],
+      exclusions: [],
+      items: [],
+      is_correction: false,
+      target_expense_id: null,
+    } as ParsedExpensePayload;
+
+    const fetchMock = mockFetch({ expense: {}, balances: [], settlements: [] }, 201);
+    await api.confirmExpense(
+      "group-1",
+      { transcript: "We spent 1000.", parsed: patch },
+      "key-1",
+    );
+    let [path, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1/expenses");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["Idempotency-Key"]).toBe("key-1");
+    expect(init.body).toBe(
+      JSON.stringify({ transcript: "We spent 1000.", parsed: patch }),
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ resolved: patch }), { status: 200 }),
+    );
+    const clarified = await api.clarifyExpense("group-1", {
+      transcript: "We spent 1000.",
+      parsed: patch,
+      answer: "shoes are 200 total",
+    });
+    expect(clarified.resolved).toEqual(patch);
+    [path, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/groups/group-1/clarify");
+    expect(init.method).toBe("POST");
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ transcript: "Nitin ko include karo" }), {
+        status: 200,
+      }),
+    );
+    const text = await api.transcribeAnswer(
+      "group-1",
+      new Blob(["audio"]),
+      "answer.webm",
+    );
+    expect(text).toBe("Nitin ko include karo");
+    [path, init] = fetchMock.mock.calls[2] as unknown as [string, RequestInit];
+    expect(path).toBe("/api/transcribe");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeInstanceOf(FormData);
+    expect((init.body as FormData).get("group_id")).toBe("group-1");
   });
 });

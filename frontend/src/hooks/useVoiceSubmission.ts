@@ -14,10 +14,17 @@ import {
   loadPendingAttempt,
   savePendingAttempt,
 } from "../lib/pending";
+import type { Clarification, ParsedExpensePayload } from "../types";
 
 interface UseVoiceSubmissionOptions {
   groupId: string;
   onSuccess: (submission: VoiceExpenseSubmission, attempt: VoiceAttempt) => void;
+}
+
+export interface PendingClarification {
+  transcript: string;
+  parsed: ParsedExpensePayload;
+  clarifications: Clarification[];
 }
 
 export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOptions) {
@@ -25,6 +32,9 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
   const [pendingAttempt, setPendingAttempt] = useState<VoiceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorTranscript, setErrorTranscript] = useState<string | null>(null);
+  const [clarification, setClarification] = useState<PendingClarification | null>(
+    null,
+  );
   const inFlightRef = useRef(false);
   const groupIdRef = useRef(groupId);
   const onSuccessRef = useRef(onSuccess);
@@ -47,6 +57,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
         : null,
     );
     setErrorTranscript(null);
+    setClarification(null);
   }, [groupId]);
 
   const send = useCallback(async (attempt: VoiceAttempt) => {
@@ -57,6 +68,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     setSending(true);
     setError(null);
     setErrorTranscript(null);
+    setClarification(null);
     try {
       const submission = await submitVoiceAttempt(attempt);
       clearPendingAttempt(attempt.groupId);
@@ -78,6 +90,17 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
           setPendingAttempt(null);
           setError(getErrorMessage(caught));
           setErrorTranscript(caught instanceof ApiError ? caught.transcript ?? null : null);
+          if (
+            caught instanceof ApiError &&
+            caught.clarifications?.length &&
+            caught.parsed
+          ) {
+            setClarification({
+              transcript: caught.transcript ?? "",
+              parsed: caught.parsed,
+              clarifications: caught.clarifications,
+            });
+          }
         }
       }
     } finally {
@@ -129,11 +152,13 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     setPendingAttempt(null);
     setError(null);
     setErrorTranscript(null);
+    setClarification(null);
   }, [pendingAttempt]);
 
   const clearError = useCallback(() => {
     setError(null);
     setErrorTranscript(null);
+    setClarification(null);
   }, []);
 
   return {
@@ -141,6 +166,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     pendingAttempt,
     error,
     errorTranscript,
+    clarification,
     submit,
     retry,
     discard,

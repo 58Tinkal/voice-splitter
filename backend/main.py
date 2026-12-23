@@ -542,6 +542,11 @@ def create_app(
                         if last_parsed is not None
                         else []
                     ),
+                    "parsed": (
+                        jsonable_encoder(last_parsed)
+                        if last_parsed is not None
+                        else None
+                    ),
                 },
             )
 
@@ -667,6 +672,7 @@ def create_app(
                     "clarifications": jsonable_encoder(
                         service.build_clarifications(group, payload.parsed)
                     ),
+                    "parsed": jsonable_encoder(payload.parsed),
                 },
             )
 
@@ -741,6 +747,7 @@ def create_app(
                     "clarifications": jsonable_encoder(
                         service.build_clarifications(group, resolved)
                     ),
+                    "parsed": jsonable_encoder(resolved),
                 },
             )
         return JSONResponse(

@@ -84,6 +84,14 @@ The flow for `POST /api/voice-expense`:
 7. The response includes balances, settlements, and UPI payment links
    (`upi://pay?...`) for members with a UPI ID.
 
+When the bill cannot be split, the API returns the transcript, the parsed bill,
+and ready-made **clarification questions** (each option is a complete corrected
+bill computed server-side). The app pops a dialog where the user can tap an
+option, type an answer, or speak it (`POST /api/transcribe`); the answer is sent
+to `POST /api/groups/{id}/clarify`, which re-interprets the bill. The chosen
+patch is saved with `POST /api/groups/{id}/expenses` (idempotent). The frontend
+never computes money amounts.
+
 ### 4. Editing, deleting, and audit history
 
 - Only the logged-in user who created an expense may edit or delete it. Expenses
@@ -177,6 +185,9 @@ voice-splitter/
 | `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, payments, expenses |
 | `GET` | `/api/groups/{group_id}/audit` | Expense/audit history |
 | `POST` | `/api/voice-expense` | Transcribe/extract/split/persist a bill |
+| `POST` | `/api/transcribe` | Audio-only transcription for spoken clarification answers |
+| `POST` | `/api/groups/{group_id}/expenses` | Save a clarification patch as a new expense (idempotent) |
+| `POST` | `/api/groups/{group_id}/clarify` | Re-interpret the bill with a clarification answer |
 | `PATCH` | `/api/groups/{group_id}/expenses/{expense_id}` | Creator-only edit/correction |
 | `DELETE` | `/api/groups/{group_id}/expenses/{expense_id}` | Creator-only soft delete |
 | `POST` | `/api/groups/{group_id}/payments` | Mark a settlement paid (UPI or external) and re-simplify |

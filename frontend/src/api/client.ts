@@ -1,12 +1,17 @@
 import type {
   AuditLog,
   AuthPayload,
+  Clarification,
+  ClarifyPayload,
+  ClarifyResponse,
+  ExpenseConfirmPayload,
   ExpenseUpdatePayload,
   GroupCreatePayload,
   GroupOut,
   GroupState,
   MemberSuggestion,
   MemberUpdatePayload,
+  ParsedExpensePayload,
   PaymentCreatePayload,
   SignupPayload,
   User,
@@ -19,12 +24,24 @@ export class ApiError extends Error {
   readonly status: number;
   /** Transcript returned with a failed voice submission, if the server sent one. */
   readonly transcript?: string;
+  /** Ready-made clarification questions returned with a failed submission. */
+  readonly clarifications?: Clarification[];
+  /** The parsed bill the questions refer to. */
+  readonly parsed?: ParsedExpensePayload;
 
-  constructor(message: string, status: number, transcript?: string) {
+  constructor(
+    message: string,
+    status: number,
+    transcript?: string,
+    clarifications?: Clarification[],
+    parsed?: ParsedExpensePayload,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.transcript = transcript;
+    this.clarifications = clarifications;
+    this.parsed = parsed;
   }
 }
 
@@ -115,11 +132,16 @@ export async function requestJson<T>(
     ) {
       window.dispatchEvent(new Event("voice-splitter:unauthorized"));
     }
+    const record = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
     throw new ApiError(
       detailFromPayload(payload, `Request failed with status ${response.status}`),
       response.status,
-      payload && typeof payload === "object" && typeof (payload as Record<string, unknown>).transcript === "string"
-        ? ((payload as Record<string, unknown>).transcript as string)
+      typeof record?.transcript === "string" ? record.transcript : undefined,
+      Array.isArray(record?.clarifications)
+        ? (record.clarifications as Clarification[])
+        : undefined,
+      record?.parsed && typeof record.parsed === "object"
+        ? (record.parsed as ParsedExpensePayload)
         : undefined,
     );
   }
@@ -256,5 +278,47 @@ export const api = {
       { method: "DELETE" },
     );
     return data;
+  },
+
+  async confirmExpense(
+    groupId: string,
+    payload: ExpenseConfirmPayload,
+    idempotencyKey: string,
+  ): Promise<VoiceExpenseResponse> {
+    const { data } = await requestJson<VoiceExpenseResponse>(
+      `/api/groups/${encodeURIComponent(groupId)}/expenses`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async clarifyExpense(groupId: string, payload: ClarifyPayload): Promise<ClarifyResponse> {
+    const { data } = await requestJson<ClarifyResponse>(
+      `/api/groups/${encodeURIComponent(groupId)}/clarify`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    return data;
+  },
+
+  async transcribeAnswer(groupId: string, audio: Blob, filename: string): Promise<string> {
+    const form = new FormData();
+    form.append("group_id", groupId);
+    form.append("audio", audio, filename);
+    const { data } = await requestJson<{ transcript: string }>("/api/transcribe", {
+      method: "POST",
+      body: form,
+    });
+    return data.transcript;
   },
 };
