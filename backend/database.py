@@ -68,6 +68,10 @@ def _migrate_existing_tables(engine: Engine) -> None:
         ("expenses", "tax_paise", "INTEGER NOT NULL DEFAULT 0", False),
         ("expenses", "fee_paise", "INTEGER NOT NULL DEFAULT 0", False),
         ("expenses", "discount_paise", "INTEGER NOT NULL DEFAULT 0", False),
+        ("settlement_payments", "upi_ref", "VARCHAR(32)", False),
+        ("settlement_payments", "note", "VARCHAR(200)", False),
+        ("members", "aliases_json", "TEXT", False),
+        ("expenses", "category", "VARCHAR(40) NOT NULL DEFAULT 'Other'", False),
     )
     for table, column, sql_type, create_index in additions:
         if table not in table_names:

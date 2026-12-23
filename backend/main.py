@@ -76,7 +76,9 @@ from backend.schemas import (
     GroupCreate,
     GroupOut,
     GroupStateResponse,
+    MemberAliasCreate,
     MemberUpdate,
+    MyBalancesOut,
     ParsedExpense,
     PaymentCreate,
     SuggestionOut,
@@ -382,6 +384,13 @@ def create_app(
     def me(current_user: User = Depends(_get_current_user)) -> dict[str, str]:
         return _user_out(current_user)
 
+    @app.get("/api/me/balances", response_model=MyBalancesOut)
+    def my_balances(
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        return service.build_user_net_summary(session, current_user)
+
     def _group_out(group) -> dict:
         return {
             "id": group.id,
@@ -392,6 +401,7 @@ def create_app(
                     "name": member.name,
                     "upi_id": member.upi_id,
                     "user_id": member.user_id,
+                    "aliases": service.member_aliases(member),
                 }
                 for member in group.members
             ],
@@ -476,6 +486,58 @@ def create_app(
                 group,
                 member_id,
                 upi_id=payload.upi_id,
+                user_id=current_user.id,
+            )
+        except Exception:
+            session.rollback()
+            raise
+        return service.build_group_state(session, group)
+
+    @app.post(
+        "/api/groups/{group_id}/members/{member_id}/aliases",
+        response_model=GroupStateResponse,
+    )
+    def add_member_alias(
+        group_id: str,
+        member_id: str,
+        payload: MemberAliasCreate,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        try:
+            service.add_member_alias(
+                session,
+                group,
+                member_id,
+                alias=payload.alias,
+                user_id=current_user.id,
+            )
+        except Exception:
+            session.rollback()
+            raise
+        return service.build_group_state(session, group)
+
+    @app.delete(
+        "/api/groups/{group_id}/members/{member_id}/aliases/{alias}",
+        response_model=GroupStateResponse,
+    )
+    def remove_member_alias(
+        group_id: str,
+        member_id: str,
+        alias: str,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        try:
+            service.remove_member_alias(
+                session,
+                group,
+                member_id,
+                alias=alias,
                 user_id=current_user.id,
             )
         except Exception:
@@ -571,7 +633,7 @@ def create_app(
                 headers={"Idempotency-Replayed": "true"},
             )
 
-        member_names = [member.name for member in group.members]
+        member_names = service.member_name_variants(group)
         # Release the read transaction before any slow transcription/LLM I/O.
         session.commit()
         if audio_bytes is not None:
@@ -582,7 +644,13 @@ def create_app(
                     audio_bytes,
                     audio_filename or "audio.webm",
                     audio_content_type,
-                    prompt=service.build_whisper_prompt(member_names),
+                    prompt=service.build_whisper_prompt(
+                        member_names,
+                        {
+                            member.name: service.member_aliases(member)
+                            for member in group.members
+                        },
+                    ),
                 )
             )
             whisper_ms: int | None = int((time.perf_counter() - whisper_started) * 1000)
@@ -814,7 +882,7 @@ def create_app(
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
         _enforce_rate_limit(request, "voice-clarify", CLARIFY_LIMIT, current_user)
-        member_names = [member.name for member in group.members]
+        member_names = service.member_name_variants(group)
 
         try:
             service.prepare_expense(group, payload.parsed)
@@ -876,7 +944,7 @@ def create_app(
             user_id=current_user.id,
             expected_version=payload.expected_version,
         )
-        member_names = [member.name for member in group.members]
+        member_names = service.member_name_variants(group)
         # Release the read transaction before any slow extractor I/O.
         session.commit()
         session.expire_all()
@@ -952,6 +1020,8 @@ def create_app(
                 to_member_id=payload.to_member_id,
                 amount_paise=payload.amount_paise,
                 method=payload.method,
+                upi_ref=payload.upi_ref,
+                note=payload.note,
                 user_id=current_user.id,
             )
         except Exception:

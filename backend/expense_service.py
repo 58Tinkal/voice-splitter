@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import get_close_matches
@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import mask_email, user_display_name
+from backend.categories import normalize_category
 from backend.models import (
     AuditLog,
     Expense,
@@ -111,6 +112,7 @@ class PreparedExpense:
     balances_by_member_id: dict[str, int]
     parsed: ParsedExpense
     payer_contributions: tuple[tuple[Member, int], ...] = ()
+    category: str = "Other"
 
 
 # ---------------------------------------------------------------------------
@@ -126,21 +128,35 @@ def name_key(name: str) -> str:
     return normalize_name(name).casefold()
 
 
-def build_whisper_prompt(member_names: Sequence[str]) -> str:
+def build_whisper_prompt(
+    member_names: Sequence[str],
+    aliases: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     """Short Hinglish/bill context that biases Whisper toward correct names.
 
-    Whisper treats this as the preceding text, so exact member names and
-    domain words are spelled consistently instead of being guessed.
+    Whisper treats this as the preceding text, so exact member names, spoken
+    nicknames, and domain words are spelled consistently instead of guessed.
     """
-    names = ", ".join(
+    unique_names = list(
         dict.fromkeys(name for name in (normalize_name(n) for n in member_names) if name)
     )
+    described: list[str] = []
+    for name in unique_names:
+        nicknames = [
+            normalize_name(alias)
+            for alias in (aliases or {}).get(name, ())
+            if normalize_name(alias)
+        ]
+        described.append(
+            f"{name} (also called {', '.join(nicknames)})" if nicknames else name
+        )
+
     prompt = (
         "Voice Splitter: a Hinglish bill. The speaker says who paid, item names "
         "and rupee amounts."
     )
-    if names:
-        prompt += f" Group members: {names}."
+    if described:
+        prompt += f" Group members: {'; '.join(described)}."
     return prompt + " Words: rupees, kitna, share karenge, exclude karo, kharcha."
 
 
@@ -425,6 +441,81 @@ def join_group(session: Session, group_id: str, *, user_id: str) -> Group:
     return group
 
 
+def build_user_net_summary(session: Session, user: User) -> dict[str, Any]:
+    """The user's net position across every group they belong to.
+
+    ``net_paise`` per group is the sum of the balances of members linked to
+    this user (positive = the user is owed money). Pairwise suggestions net the
+    same registered person's balances across shared groups, from this user's
+    perspective: positive means they owe the user, negative means the user owes
+    them.
+    """
+    groups = list_groups(session, user.id)
+    group_rows: list[dict[str, Any]] = []
+    pairwise: dict[str, int] = {}
+    member_names: dict[str, str] = {}
+
+    for group in groups:
+        members = list(group.members)
+        mine = [member for member in members if member.user_id == user.id]
+        my_ids = {member.id for member in mine}
+        balance_rows, _settlements = group_balances_and_settlements(session, group)
+        balances_by_id = {
+            row["member_id"]: row["balance_paise"] for row in balance_rows
+        }
+        group_rows.append(
+            {
+                "group_id": group.id,
+                "group_name": group.name,
+                "member_name": mine[0].name if mine else None,
+                "net_paise": sum(balances_by_id.get(member_id, 0) for member_id in my_ids),
+            }
+        )
+        for member in members:
+            if member.user_id is None or member.user_id == user.id:
+                continue
+            # Positive = that person is owed, so the user owes them.
+            pairwise[member.user_id] = pairwise.get(member.user_id, 0) - balances_by_id.get(
+                member.id, 0
+            )
+            member_names[member.user_id] = member.name
+
+    users_by_id: dict[str, User] = {}
+    if pairwise:
+        users_by_id = {
+            found.id: found
+            for found in session.scalars(
+                select(User).where(User.id.in_(pairwise))
+            ).all()
+        }
+
+    pairwise_rows = sorted(
+        (
+            {
+                "user_id": other_id,
+                "name": (
+                    user_display_name(users_by_id[other_id])
+                    if other_id in users_by_id
+                    else member_names[other_id]
+                ),
+                "net_paise": amount,
+            }
+            for other_id, amount in pairwise.items()
+            if amount != 0
+        ),
+        key=lambda row: (-abs(row["net_paise"]), row["user_id"]),
+    )
+
+    group_nets = [row["net_paise"] for row in group_rows]
+    return {
+        "groups": group_rows,
+        "total_owed_to_me_paise": sum(amount for amount in group_nets if amount > 0),
+        "total_i_owe_paise": -sum(amount for amount in group_nets if amount < 0),
+        "net_paise": sum(group_nets),
+        "pairwise_suggestions": pairwise_rows,
+    }
+
+
 def update_member_upi(
     session: Session,
     group: Group,
@@ -468,8 +559,133 @@ def update_member_upi(
     return member
 
 
+def _assert_alias_available(group: Group, alias: str) -> None:
+    key = name_key(alias)
+    for other in group.members:
+        used = {other.name_key} | {name_key(item) for item in member_aliases(other)}
+        if key in used:
+            raise ExpenseValidationError(f"{alias!r} is already used by {other.name}")
+
+
+def add_member_alias(
+    session: Session,
+    group: Group,
+    member_id: str,
+    *,
+    alias: str,
+    user_id: str,
+) -> Member:
+    """Add a spoken nickname that voice extraction resolves to this member."""
+    member = session.get(Member, member_id)
+    if member is None or member.group_id != group.id:
+        raise MemberNotFoundError(f"member {member_id!r} was not found in this group")
+    cleaned = " ".join(alias.split())
+    if not cleaned:
+        raise ExpenseValidationError("alias must not be empty")
+
+    existing = member_aliases(member)
+    if any(name_key(item) == name_key(cleaned) for item in existing):
+        return member
+
+    _assert_alias_available(group, cleaned)
+    _save_member_aliases(member, [*existing, cleaned])
+    session.add(
+        AuditLog(
+            group_id=group.id,
+            action="member_alias_added",
+            new_values_json=_json_dumps(
+                {
+                    "member_id": member.id,
+                    "member_name": member.name,
+                    "alias": cleaned,
+                    "updated_by_user_id": user_id,
+                }
+            ),
+        )
+    )
+    session.commit()
+    return member
+
+
+def remove_member_alias(
+    session: Session,
+    group: Group,
+    member_id: str,
+    *,
+    alias: str,
+    user_id: str,
+) -> Member:
+    """Remove a spoken nickname from a member."""
+    member = session.get(Member, member_id)
+    if member is None or member.group_id != group.id:
+        raise MemberNotFoundError(f"member {member_id!r} was not found in this group")
+
+    existing = member_aliases(member)
+    key = name_key(alias)
+    remaining = [item for item in existing if name_key(item) != key]
+    if len(remaining) == len(existing):
+        raise ExpenseValidationError(f"alias {alias!r} was not found on {member.name}")
+
+    _save_member_aliases(member, remaining)
+    session.add(
+        AuditLog(
+            group_id=group.id,
+            action="member_alias_removed",
+            old_values_json=_json_dumps(
+                {
+                    "member_id": member.id,
+                    "member_name": member.name,
+                    "alias": next(item for item in existing if name_key(item) == key),
+                    "updated_by_user_id": user_id,
+                }
+            ),
+        )
+    )
+    session.commit()
+    return member
+
+
 def _members_by_id(group: Group) -> dict[str, Member]:
     return {member.id: member for member in group.members}
+
+
+def member_aliases(member: Member) -> list[str]:
+    """Spoken nicknames stored as a JSON list; corrupt values read as empty."""
+    try:
+        raw = json.loads(member.aliases_json or "[]")
+    except ValueError:
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [alias for alias in raw if isinstance(alias, str) and alias.strip()]
+
+
+def member_name_variants(group: Group) -> list[str]:
+    """Canonical member names plus spoken aliases, deduplicated, for extraction."""
+    variants: list[str] = []
+    seen: set[str] = set()
+    for member in group.members:
+        for candidate in (member.name, *member_aliases(member)):
+            key = name_key(candidate)
+            if key not in seen:
+                seen.add(key)
+                variants.append(candidate)
+    return variants
+
+
+def _member_lookup(members: Sequence[Member]) -> dict[str, Member]:
+    """Name/alias key -> member. Real names win over aliases on collision."""
+    lookup: dict[str, Member] = {}
+    for member in members:
+        lookup.setdefault(member.name_key, member)
+    for member in members:
+        for alias in member_aliases(member):
+            lookup.setdefault(name_key(alias), member)
+    return lookup
+
+
+def _save_member_aliases(member: Member, aliases: Sequence[str]) -> None:
+    member.aliases_json = _json_dumps(list(aliases))
 
 
 def _resolve_member(
@@ -477,7 +693,10 @@ def _resolve_member(
 ) -> Member:
     member = members_by_key.get(name_key(raw_name))
     if member is None:
-        known_members = sorted(members_by_key.values(), key=lambda m: m.name)
+        known_members = sorted(
+            {seen.id: seen for seen in members_by_key.values()}.values(),
+            key=lambda m: m.name,
+        )
         known = ", ".join(m.name for m in known_members)
         suggestions = get_close_matches(
             normalize_name(raw_name), [m.name for m in known_members], n=3, cutoff=0.6
@@ -736,9 +955,14 @@ def build_clarifications(
 def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
     """Validate parsed names/amounts and compute splits via backend.splitter."""
     members = list(group.members)
-    members_by_key = {member.name_key: member for member in members}
+    members_by_key = _member_lookup(members)
     members_by_id = {member.id: member for member in members}
     net_adjustment = parsed.tax_paise + parsed.fee_paise - parsed.discount_paise
+
+    try:
+        category = normalize_category(parsed.category)
+    except ValueError as exc:
+        raise ExpenseValidationError(str(exc)) from exc
 
     participants = _dedupe_members(
         [_resolve_member(name, members_by_key, field="participants") for name in parsed.participants]
@@ -1014,6 +1238,7 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
         balances_by_member_id=balances_by_id,
         parsed=parsed,
         payer_contributions=tuple(payer_contributions),
+        category=category,
     )
 
 
@@ -1043,6 +1268,7 @@ def _expense_snapshot(expense: Expense, members_by_id: dict[str, Member]) -> dic
         "tax_paise": expense.tax_paise,
         "fee_paise": expense.fee_paise,
         "discount_paise": expense.discount_paise,
+        "category": expense.category,
         "payer_member_id": expense.payer_member_id,
         "payer_name": payer.name if payer else None,
         "version": expense.version,
@@ -1167,6 +1393,7 @@ def persist_expense(
         tax_paise=prepared.parsed.tax_paise,
         fee_paise=prepared.parsed.fee_paise,
         discount_paise=prepared.parsed.discount_paise,
+        category=prepared.category,
         payer_member_id=prepared.payer.id,
         transcript=transcript,
         source=source,
@@ -1384,6 +1611,8 @@ def _payment_snapshot(
         "to_name": members_by_id[payment.to_member_id].name,
         "amount_paise": payment.amount_paise,
         "method": payment.method,
+        "upi_ref": payment.upi_ref,
+        "note": payment.note,
         "created_by_user_id": payment.created_by_user_id,
     }
 
@@ -1426,6 +1655,8 @@ def _payment_rows(
                 "amount_paise": payment.amount_paise,
                 "amount_rupees": format_paise_as_rupees(payment.amount_paise),
                 "method": payment.method,
+                "upi_ref": payment.upi_ref,
+                "note": payment.note,
                 "created_by_user_id": payment.created_by_user_id,
                 "created_by_name": (
                     user_display_name(creator) if creator is not None else None
@@ -1445,6 +1676,8 @@ def record_payment(
     amount_paise: int,
     method: str,
     user_id: str,
+    upi_ref: str | None = None,
+    note: str | None = None,
 ) -> SettlementPayment:
     """Record a completed payment and let outstanding settlements re-simplify."""
     members_by_id = _members_by_id(group)
@@ -1488,6 +1721,8 @@ def record_payment(
         to_member_id=to_member.id,
         amount_paise=amount_paise,
         method=method,
+        upi_ref=upi_ref,
+        note=note,
         created_by_user_id=user_id,
     )
     session.add(payment)
@@ -1587,6 +1822,7 @@ def build_voice_expense_response(
                 {"member_id": member.id, "name": member.name, "amount_paise": amount}
                 for member, amount in prepared.payer_contributions
             ],
+            "category": prepared.category,
             "version": expense.version,
             "is_correction": expense.is_correction,
             "corrects_expense_id": expense.corrects_expense_id,
@@ -1625,11 +1861,25 @@ def build_group_state(session: Session, group: Group) -> dict[str, Any]:
             "superseded_by_id": expense.superseded_by_id,
             "is_active": expense.is_active,
             "transcript": expense.transcript,
+            "category": expense.category,
             "created_by_user_id": expense.created_by_user_id,
             "deleted_at": _iso_utc(expense.deleted_at) if expense.deleted_at else None,
             "created_at": _iso_utc(expense.created_at),
         }
         for expense in expenses
+    ]
+
+    category_totals: dict[str, int] = {}
+    for expense in expenses:
+        if not expense.is_active or expense.deleted_at is not None:
+            continue
+        label = expense.category or "Other"
+        category_totals[label] = category_totals.get(label, 0) + expense.total_paise
+    category_rows = [
+        {"category": category, "total_paise": total}
+        for category, total in sorted(
+            category_totals.items(), key=lambda pair: (-pair[1], pair[0])
+        )
     ]
 
     return {
@@ -1641,12 +1891,14 @@ def build_group_state(session: Session, group: Group) -> dict[str, Any]:
                 "name": member.name,
                 "upi_id": member.upi_id,
                 "user_id": member.user_id,
+                "aliases": member_aliases(member),
             }
             for member in group.members
         ],
         "balances": balances,
         "settlements": settlements,
         "payments": _payment_rows(session, group, payments),
+        "category_totals": category_rows,
         "expenses": expense_rows,
     }
 

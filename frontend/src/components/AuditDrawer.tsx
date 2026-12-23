@@ -36,6 +36,8 @@ interface AuditSnapshot {
   to_name?: string;
   amount_paise?: number;
   method?: string;
+  upi_ref?: string | null;
+  note?: string | null;
 }
 
 function snapshotOf(value: Record<string, unknown> | null): AuditSnapshot | null {
@@ -190,6 +192,11 @@ function AuditEntry({
             <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-ink/60">
               {paymentSnapshot.method === "upi" ? "UPI" : "Paid elsewhere"}
             </span>
+            {paymentSnapshot.upi_ref ? (
+              <span className="rounded-full bg-white/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-sea-800">
+                UTR {paymentSnapshot.upi_ref}
+              </span>
+            ) : null}
           </div>
           <p className="mt-1 text-xs text-ink/50">
             {entry.action === "payment_undone"

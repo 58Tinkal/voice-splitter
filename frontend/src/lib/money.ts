@@ -28,3 +28,26 @@ export function formatSignedPaise(paise: number): string {
   }
   return formatPaise(paise);
 }
+
+/**
+ * Parse a rupee amount typed by the user into integer paise.
+ *
+ * Uses string/BigInt arithmetic only (never floats) and rejects anything that
+ * is not a plain non-negative amount with at most two decimal places.
+ */
+export function parseRupeesToPaise(input: string): number | null {
+  const cleaned = input.trim().replace(/[₹,\s]/g, "");
+  if (!/^\d+(\.\d{0,2})?$/.test(cleaned)) {
+    return null;
+  }
+  const [whole, fraction = ""] = cleaned.split(".");
+  try {
+    const paise = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2));
+    if (paise > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return null;
+    }
+    return Number(paise);
+  } catch {
+    return null;
+  }
+}

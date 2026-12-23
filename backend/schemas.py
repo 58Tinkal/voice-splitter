@@ -186,6 +186,7 @@ class ParsedExpense(BaseModel):
     payers: list[ParsedPayer] | None = None
     exclusions: list[StrictStr] = Field(default_factory=list)
     items: list[ParsedItem] = Field(default_factory=list)
+    category: StrictStr | None = Field(default=None, max_length=40)
     is_correction: StrictBool = False
     target_expense_id: StrictStr | None = Field(default=None, max_length=64)
 
@@ -370,6 +371,8 @@ class PaymentCreate(BaseModel):
     to_member_id: StrictStr = Field(min_length=1, max_length=36)
     amount_paise: StrictInt = Field(gt=0)
     method: StrictStr = Field(default="external", max_length=16)
+    upi_ref: StrictStr | None = Field(default=None, max_length=32)
+    note: StrictStr | None = Field(default=None, max_length=200)
 
     @field_validator("from_member_id", "to_member_id")
     @classmethod
@@ -384,6 +387,30 @@ class PaymentCreate(BaseModel):
     def _check_method(cls, value: str) -> str:
         if value not in {"upi", "external"}:
             raise ValueError("method must be 'upi' or 'external'")
+        return value
+
+    @field_validator("upi_ref")
+    @classmethod
+    def _check_upi_ref(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return None
+            if not re.fullmatch(r"\d{12}", cleaned):
+                raise ValueError("upi_ref must be a 12-digit UTR")
+            return cleaned
+        return value
+
+    @field_validator("note")
+    @classmethod
+    def _clean_note(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
         return value
 
 
@@ -448,6 +475,21 @@ class MemberOut(BaseModel):
     name: str
     upi_id: str | None
     user_id: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+
+
+class MemberAliasCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    alias: StrictStr = Field(min_length=1, max_length=40)
+
+    @field_validator("alias")
+    @classmethod
+    def _clean_alias(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("alias must not be empty")
+        return cleaned
 
 
 class GroupOut(BaseModel):
@@ -500,6 +542,7 @@ class ExpenseOut(BaseModel):
     payer_id: str
     payer_name: str
     payers: list[PayerOut] = Field(default_factory=list)
+    category: str = "Other"
     version: int
     is_correction: bool
     corrects_expense_id: str | None
@@ -529,6 +572,7 @@ class ExpenseSummaryOut(BaseModel):
     superseded_by_id: str | None
     is_active: bool
     transcript: str
+    category: str = "Other"
     created_by_user_id: str | None
     deleted_at: datetime | None
     created_at: datetime
@@ -544,9 +588,16 @@ class PaymentOut(BaseModel):
     amount_paise: int
     amount_rupees: str
     method: str
+    upi_ref: str | None = None
+    note: str | None = None
     created_by_user_id: str | None
     created_by_name: str | None
     created_at: datetime
+
+
+class CategoryTotalOut(BaseModel):
+    category: str
+    total_paise: int
 
 
 class GroupStateResponse(BaseModel):
@@ -556,7 +607,29 @@ class GroupStateResponse(BaseModel):
     balances: list[BalanceOut]
     settlements: list[SettlementOut]
     payments: list[PaymentOut] = Field(default_factory=list)
+    category_totals: list[CategoryTotalOut] = Field(default_factory=list)
     expenses: list[ExpenseSummaryOut]
+
+
+class GroupNetOut(BaseModel):
+    group_id: str
+    group_name: str
+    member_name: str | None
+    net_paise: int
+
+
+class PairwiseNetOut(BaseModel):
+    user_id: str
+    name: str
+    net_paise: int
+
+
+class MyBalancesOut(BaseModel):
+    groups: list[GroupNetOut]
+    total_owed_to_me_paise: int
+    total_i_owe_paise: int
+    net_paise: int
+    pairwise_suggestions: list[PairwiseNetOut]
 
 
 class AuditLogOut(BaseModel):

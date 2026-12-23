@@ -11,6 +11,7 @@ import type {
   GroupState,
   MemberSuggestion,
   MemberUpdatePayload,
+  MyBalances,
   ParsedExpensePayload,
   PaymentCreatePayload,
   SignupPayload,
@@ -174,6 +175,11 @@ export const api = {
 
   async me(): Promise<User> {
     const { data } = await requestJson<User>("/api/auth/me");
+    return data;
+  },
+
+  async myBalances(): Promise<MyBalances> {
+    const { data } = await requestJson<MyBalances>("/api/me/balances");
     return data;
   },
 

@@ -6,8 +6,9 @@ deterministic split in integer paise.
 
 You can create groups, add members (including registered users via name
 suggestions), invite people with a private link, record or type a bill, review
-per-item shares, settle up with UPI links, mark transfers as paid (via UPI or
-externally), and keep a correction/audit history.
+per-item shares, settle up with UPI links and QR codes, mark transfers as paid
+(via UPI or externally, fully or partially, with an optional UTR), see your net
+balance across every group, and keep a correction/audit history.
 
 ## What's inside
 
@@ -55,6 +56,10 @@ externally), and keep a correction/audit history.
   that link can idempotently join through `POST /api/groups/{id}/join`.
   Invite links opened before signing in are remembered through signup/login,
   joined automatically, opened, and removed from the URL.
+- Spoken aliases (e.g. `TK`, `bhai`) can be added per member; they are used by
+  Whisper context and by name resolution, so nicknames split cleanly.
+- `GET /api/me/balances` nets the signed-in user's position across every group,
+  with pairwise suggestions for registered people linked to several groups.
 
 ### 3. Creating a bill and calculating splits
 
@@ -86,6 +91,10 @@ The flow for `POST /api/voice-expense`:
    result; reusing a key for a different payload returns `409`.
 7. The response includes balances, settlements, and UPI payment links
    (`upi://pay?...`) for members with a UPI ID.
+8. Expenses are auto-categorized (`Food & Dining`, `Travel & Cab`,
+   `Rent & Utilities`, `Groceries`, `Entertainment`, `Shopping`, `Other`) by the
+   LLM extractor or deterministic keywords, and the group state includes a
+   category spend breakdown.
 
 When the bill cannot be split, the API returns the transcript, the parsed bill,
 and ready-made **clarification questions** (each option is a complete corrected
@@ -126,6 +135,11 @@ never computes money amounts.
 - The group owner or the person who recorded a payment can undo it
   (`DELETE /api/groups/{id}/payments/{payment_id}`); both actions are written to
   `audit_logs`.
+- Settlements can be partial (`0 < amount <= suggested`), optionally with a
+  12-digit UTR/UPI reference and a note; both are persisted and audited, and the
+  remaining transfers are re-simplified.
+- The mark-paid dialog shows an instant UPI QR code for the exact amount next
+  to the mobile `upi://` deep link.
 - **Share balances** uses the native share sheet (`navigator.share`) with
   clipboard and `wa.me` fallbacks, including the group invite URL.
 - The open group is polled with `If-None-Match`/`ETag`, so other members' new
@@ -189,10 +203,13 @@ voice-splitter/
 | `POST` | `/api/auth/logout` | Revoke session and clear cookie |
 | `GET` | `/api/auth/me` | Current signed-in user |
 | `GET` | `/api/member-suggestions?q=` | Registered-user/contact name suggestions |
+| `GET` | `/api/me/balances` | Net position across all of your groups |
 | `GET` | `/api/groups` | Groups owned by or joined by the current user |
 | `POST` | `/api/groups` | Create a group and its members |
 | `POST` | `/api/groups/{group_id}/join` | Idempotently join via invite link |
 | `PATCH` | `/api/groups/{group_id}/members/{member_id}` | Add/edit/clear a member's UPI ID |
+| `POST` | `/api/groups/{group_id}/members/{member_id}/aliases` | Add a spoken alias |
+| `DELETE` | `/api/groups/{group_id}/members/{member_id}/aliases/{alias}` | Remove a spoken alias |
 | `GET` | `/api/groups/{group_id}` | Group state: members, balances, settlements, payments, expenses (ETag) |
 | `GET` | `/api/groups/{group_id}/audit` | Expense/audit history |
 | `GET` | `/api/groups/{group_id}/export.csv` | Full ledger CSV download |

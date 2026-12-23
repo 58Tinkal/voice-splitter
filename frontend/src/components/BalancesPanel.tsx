@@ -21,6 +21,7 @@ import {
   ShareIcon,
   UsersIcon,
 } from "./Icons";
+import { CategoryBreakdown } from "./CategoryBreakdown";
 
 interface BalancesPanelProps {
   group: GroupState;
@@ -187,6 +188,8 @@ export function BalancesPanel({
           </ul>
         </div>
 
+        <CategoryBreakdown totals={group.category_totals ?? []} />
+
         <div>
           <h3 className="mb-2.5 text-xs font-bold uppercase tracking-[0.14em] text-ink/45">
             Settle up
@@ -297,6 +300,12 @@ export function BalancesPanel({
                           </span>
                           {" · "}
                           {payment.method === "upi" ? "UPI" : "Paid elsewhere"}
+                          {payment.upi_ref ? (
+                            <span className="ml-1.5 inline-flex items-center rounded-full bg-sea-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sea-800">
+                              UTR {payment.upi_ref}
+                            </span>
+                          ) : null}
+                          {payment.note ? ` · ${payment.note}` : ""}
                           {payment.created_by_name
                             ? ` · marked by ${payment.created_by_name}`
                             : ""}
