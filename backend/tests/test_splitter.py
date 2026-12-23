@@ -19,6 +19,7 @@ import pytest
 from backend.splitter import (
     Item,
     Transfer,
+    prorate_paise,
     simplify_debts,
     split_bill,
     split_equal,
@@ -393,3 +394,30 @@ def test_large_group_above_exact_threshold_falls_back_to_valid_greedy():
     assert all(transfer.creditor == "creditor" for transfer in transfers)
     assert all(transfer.amount_paise == 100 for transfer in transfers)
     _assert_settles(balances, transfers)
+
+
+# Prorated adjustments (tax/fee/discount) stay exact and deterministic.
+def test_prorate_distributes_proportionally_with_rotated_remainders():
+    weights = {"alice": 1, "bob": 1, "carol": 1}
+
+    assert prorate_paise(weights, 100) == {"alice": 34, "bob": 33, "carol": 33}
+    assert prorate_paise(weights, 100, rotation=1) == {"alice": 33, "bob": 34, "carol": 33}
+    assert prorate_paise(weights, 100, rotation=2) == {"alice": 33, "bob": 33, "carol": 34}
+    assert sum(prorate_paise(weights, 100).values()) == 100
+
+    weighted = {"alice": 3, "bob": 1}
+    assert prorate_paise(weighted, 100) == {"alice": 75, "bob": 25}
+
+    # Discounts are distributed by magnitude and returned negative.
+    assert prorate_paise(weights, -100) == {"alice": -34, "bob": -33, "carol": -33}
+    assert sum(prorate_paise({"a": 2, "b": 3}, -101).values()) == -101
+
+    assert prorate_paise({"a": 0, "b": 0}, 0) == {"a": 0, "b": 0}
+    with pytest.raises(ValueError):
+        prorate_paise({"a": 0, "b": 0}, 1)
+    with pytest.raises(ValueError):
+        prorate_paise({"a": -1}, 1)
+    with pytest.raises(TypeError):
+        prorate_paise({"a": 1}, 1.0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        prorate_paise({"a": 1}, True)  # type: ignore[arg-type]

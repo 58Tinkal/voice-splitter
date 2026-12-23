@@ -60,24 +60,28 @@ def _migrate_existing_tables(engine: Engine) -> None:
     inspector = inspect(engine)
     table_names = set(inspector.get_table_names())
     additions = (
-        ("users", "name", "VARCHAR(80)"),
-        ("groups", "owner_user_id", "VARCHAR(36)"),
-        ("members", "user_id", "VARCHAR(36)"),
-        ("expenses", "created_by_user_id", "VARCHAR(36)"),
-        ("expenses", "deleted_at", "TIMESTAMP WITH TIME ZONE"),
+        ("users", "name", "VARCHAR(80)", True),
+        ("groups", "owner_user_id", "VARCHAR(36)", True),
+        ("members", "user_id", "VARCHAR(36)", True),
+        ("expenses", "created_by_user_id", "VARCHAR(36)", True),
+        ("expenses", "deleted_at", "TIMESTAMP WITH TIME ZONE", False),
+        ("expenses", "tax_paise", "INTEGER NOT NULL DEFAULT 0", False),
+        ("expenses", "fee_paise", "INTEGER NOT NULL DEFAULT 0", False),
+        ("expenses", "discount_paise", "INTEGER NOT NULL DEFAULT 0", False),
     )
-    for table, column, sql_type in additions:
+    for table, column, sql_type, create_index in additions:
         if table not in table_names:
             continue
-        columns = {item["name"] for item in inspector.get_columns(table)}
+        columns = {item["name"] for item in inspect(engine).get_columns(table)}
         if column in columns:
             continue
         with engine.begin() as connection:
             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
-        with engine.begin() as connection:
-            connection.execute(
-                text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{column} ON {table} ({column})")
-            )
+        if create_index:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{column} ON {table} ({column})")
+                )
 
     if "users" in table_names:
         from backend.auth import fallback_display_name

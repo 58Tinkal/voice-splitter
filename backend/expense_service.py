@@ -34,7 +34,7 @@ from backend.models import (
 )
 from backend.schemas import GroupCreate, ParsedExpense, ParsedItem
 from backend.splitter import Item as SplitterItem
-from backend.splitter import simplify_debts, split_bill
+from backend.splitter import prorate_paise, simplify_debts, split_bill
 
 
 class ExpenseServiceError(Exception):
@@ -719,6 +719,7 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
     members = list(group.members)
     members_by_key = {member.name_key: member for member in members}
     members_by_id = {member.id: member for member in members}
+    net_adjustment = parsed.tax_paise + parsed.fee_paise - parsed.discount_paise
 
     participants = _dedupe_members(
         [_resolve_member(name, members_by_key, field="participants") for name in parsed.participants]
@@ -816,16 +817,26 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
             )
             items_sum += amount
 
-        if parsed.total_paise is not None and parsed.total_paise != items_sum:
+        if parsed.discount_paise > items_sum:
             raise ExpenseValidationError(
-                f"total_paise ({parsed.total_paise}) does not match the sum of "
+                f"discount_paise ({parsed.discount_paise}) cannot exceed the "
                 f"item amounts ({items_sum})"
             )
-        total_paise = parsed.total_paise if parsed.total_paise is not None else items_sum
+        expected_total = items_sum + net_adjustment
+        if parsed.total_paise is not None and parsed.total_paise != expected_total:
+            raise ExpenseValidationError(
+                f"total_paise ({parsed.total_paise}) does not match the sum of "
+                f"item amounts ({items_sum}) plus adjustments ({net_adjustment})"
+            )
+        total_paise = parsed.total_paise if parsed.total_paise is not None else expected_total
     else:
         if parsed.total_paise is None:
             raise ExpenseValidationError(
                 "total_paise is required when no itemized amounts are provided"
+            )
+        if net_adjustment != 0:
+            raise ExpenseValidationError(
+                "tax, fee, and discount require itemized amounts"
             )
         total_paise = parsed.total_paise
         pool = list(participants)
@@ -909,6 +920,17 @@ def prepare_expense(group: Group, parsed: ParsedExpense) -> PreparedExpense:
         members_by_key[name_key(member_name)].id: balance
         for member_name, balance in result.balances.items()
     }
+    if net_adjustment:
+        adjustment_by_name = prorate_paise(
+            result.shares, net_adjustment, rotation=len(splitter_items)
+        )
+        for member_name, adjustment in adjustment_by_name.items():
+            member_id = members_by_key[name_key(member_name)].id
+            shares_by_id[member_id] += adjustment
+            balances_by_id[member_id] -= adjustment
+        # The payer also paid the net adjustment (tax/fee) or received the
+        # discount, so their balance carries the other side.
+        balances_by_id[payer.id] += net_adjustment
 
     if sum(shares_by_id.values()) != total_paise:  # pragma: no cover - invariant
         raise AssertionError("split shares must reconcile to total_paise")
@@ -950,6 +972,9 @@ def _expense_snapshot(expense: Expense, members_by_id: dict[str, Member]) -> dic
         "id": expense.id,
         "merchant": expense.merchant,
         "total_paise": expense.total_paise,
+        "tax_paise": expense.tax_paise,
+        "fee_paise": expense.fee_paise,
+        "discount_paise": expense.discount_paise,
         "payer_member_id": expense.payer_member_id,
         "payer_name": payer.name if payer else None,
         "version": expense.version,
@@ -1067,6 +1092,9 @@ def persist_expense(
         group_id=group.id,
         merchant=prepared.merchant,
         total_paise=prepared.total_paise,
+        tax_paise=prepared.parsed.tax_paise,
+        fee_paise=prepared.parsed.fee_paise,
+        discount_paise=prepared.parsed.discount_paise,
         payer_member_id=prepared.payer.id,
         transcript=transcript,
         source=source,
@@ -1471,6 +1499,9 @@ def build_voice_expense_response(
             "group_id": expense.group_id,
             "merchant": expense.merchant,
             "total_paise": expense.total_paise,
+            "tax_paise": expense.tax_paise,
+            "fee_paise": expense.fee_paise,
+            "discount_paise": expense.discount_paise,
             "payer_id": prepared.payer.id,
             "payer_name": prepared.payer.name,
             "version": expense.version,

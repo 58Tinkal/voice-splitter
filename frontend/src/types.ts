@@ -158,6 +158,9 @@ export interface ExpenseDetail {
   group_id: string;
   merchant: string | null;
   total_paise: number;
+  tax_paise?: number;
+  fee_paise?: number;
+  discount_paise?: number;
   payer_id: string;
   payer_name: string;
   version: number;

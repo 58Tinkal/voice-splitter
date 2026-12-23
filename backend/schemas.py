@@ -155,6 +155,9 @@ class ParsedExpense(BaseModel):
     payer_name: StrictStr = Field(min_length=1, max_length=80)
     merchant: StrictStr | None = Field(default=None, max_length=200)
     total_paise: StrictInt | None = Field(default=None, ge=0)
+    tax_paise: StrictInt = Field(default=0, ge=0)
+    fee_paise: StrictInt = Field(default=0, ge=0)
+    discount_paise: StrictInt = Field(default=0, ge=0)
     participants: list[StrictStr] = Field(min_length=1)
     exclusions: list[StrictStr] = Field(default_factory=list)
     items: list[ParsedItem] = Field(default_factory=list)
@@ -460,6 +463,9 @@ class ExpenseOut(BaseModel):
     group_id: str
     merchant: str | None
     total_paise: int
+    tax_paise: int = 0
+    fee_paise: int = 0
+    discount_paise: int = 0
     payer_id: str
     payer_name: str
     version: int

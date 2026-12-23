@@ -159,6 +159,9 @@ Rules:
   Copy item amounts and any explicitly stated grand total; NEVER compute them.
 - total_paise: the explicitly stated grand total, or null when no grand total
   was spoken. NEVER derive total_paise by summing items; backend code does that.
+- tax_paise / fee_paise / discount_paise: only explicitly spoken adjustment
+  amounts (GST, service charge, tip, discount) converted to paise. NEVER compute
+  a percentage; if only a percentage was spoken, leave them 0.
 - participants: names of people sharing the expense. Include the payer when the
   payer also shares. exclusions: people excluded from the whole bill.
 - items: each spoken item with its explicitly spoken amount_paise.

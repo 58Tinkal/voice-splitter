@@ -582,6 +582,76 @@ def test_audio_payload_over_two_megabytes_is_rejected(client: TestClient):
     assert "2 MB" in response.json()["detail"]
 
 
+def test_tax_fee_and_discount_are_prorated_in_paise(client: TestClient):
+    group = create_trip_group(client)
+    group_id = group["id"]
+    parsed = ParsedExpense(
+        payer_name="Rahul",
+        participants=["Rahul", "Priya", "Aman"],
+        items=[
+            {"name": "paneer", "amount_paise": 40_000},
+            {"name": "biryani", "amount_paise": 50_000},
+            {"name": "beer", "amount_paise": 30_000},
+        ],
+        tax_paise=12_000,
+        fee_paise=1_000,
+        discount_paise=2_000,
+    )
+
+    response = client.post(
+        f"/api/groups/{group_id}/expenses",
+        json={
+            "transcript": "Rahul paid. Tax 120, fee 10, discount 20.",
+            "parsed": parsed.model_dump(),
+        },
+        headers={"Idempotency-Key": "adjustment-key-1"},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    expense = body["expense"]
+    assert expense["total_paise"] == 131_000
+    assert expense["tax_paise"] == 12_000
+    assert expense["fee_paise"] == 1_000
+    assert expense["discount_paise"] == 2_000
+    assert sum(expense["shares"].values()) == 131_000
+    assert sum(expense["balances"].values()) == 0
+    assert sum(row["balance_paise"] for row in body["balances"]) == 0
+
+    state = client.get(f"/api/groups/{group_id}").json()
+    assert state["expenses"][0]["total_paise"] == 131_000
+
+
+def test_tax_fee_and_discount_are_validated(client: TestClient):
+    group_id = create_trip_group(client)["id"]
+    base = {
+        "payer_name": "Rahul",
+        "participants": ["Rahul", "Priya", "Aman"],
+        "items": [{"name": "paneer", "amount_paise": 40_000}],
+    }
+    cases = [
+        # The spoken total must already include the adjustments.
+        ParsedExpense(**base, total_paise=40_000, tax_paise=5_000),
+        # A discount can never exceed the item amounts.
+        ParsedExpense(**base, discount_paise=40_001),
+        # Adjustments only make sense for itemized bills.
+        ParsedExpense(
+            payer_name="Rahul",
+            participants=["Rahul", "Priya"],
+            total_paise=10_000,
+            tax_paise=1_000,
+        ),
+    ]
+
+    for index, parsed in enumerate(cases):
+        response = client.post(
+            f"/api/groups/{group_id}/expenses",
+            json={"transcript": "Rahul paid for a bill.", "parsed": parsed.model_dump()},
+            headers={"Idempotency-Key": f"bad-adjustment-{index}"},
+        )
+        assert response.status_code == 422, response.text
+    assert client.get(f"/api/groups/{group_id}").json()["expenses"] == []
+
+
 def test_group_creation_validation(client: TestClient):
     duplicate = client.post(
         "/api/groups",

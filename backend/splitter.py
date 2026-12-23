@@ -24,6 +24,7 @@ __all__ = [
     "Item",
     "ItemSplit",
     "Transfer",
+    "prorate_paise",
     "simplify_debts",
     "split_bill",
     "split_equal",
@@ -174,6 +175,58 @@ def _allocate_equal(
         start = rotation % count
         for offset in range(remainder):
             allocation[eligible_sorted[(start + offset) % count]] += 1
+    return allocation
+
+
+def prorate_paise(
+    weights: Mapping[str, int], amount_paise: int, *, rotation: int = 0
+) -> dict[str, int]:
+    """Distribute ``amount_paise`` proportionally to integer ``weights``.
+
+    Uses the largest-remainder method: each participant gets
+    ``floor(weight * amount / total_weight)`` and the leftover paise are handed
+    out one each, ordered by descending remainder and starting at ``rotation``
+    in lexicographic order for ties. The allocation always sums exactly to
+    ``amount_paise``.
+
+    Negative amounts (for example a discount) are distributed by magnitude and
+    returned negative. Weights must be non-negative integers; a non-zero amount
+    over zero total weight raises ``ValueError``. ``bool`` and ``float`` are
+    rejected like every other money input.
+    """
+    if not isinstance(weights, Mapping):
+        raise TypeError("weights must be a mapping of participant id to weight")
+    checked: dict[str, int] = {}
+    for participant, weight in weights.items():
+        _validate_id(participant, field="participant id")
+        checked[participant] = _validate_paise(weight, field=f"weight for {participant!r}")
+    amount = _validate_int(amount_paise, field="amount_paise")
+    rotation_int = _validate_int(rotation, field="rotation")
+
+    names = sorted(checked)
+    total_weight = sum(checked.values())
+    if total_weight == 0:
+        if amount == 0:
+            return {name: 0 for name in names}
+        raise ValueError("cannot prorate a non-zero amount over zero total weight")
+
+    sign = -1 if amount < 0 else 1
+    magnitude = abs(amount)
+    allocation = {name: 0 for name in names}
+    remainders: list[tuple[int, int, str]] = []
+    for position, name in enumerate(names):
+        base, remainder = divmod(checked[name] * magnitude, total_weight)
+        allocation[name] = base
+        # First sort by largest remainder, then by rotated lexicographic order.
+        remainders.append((-remainder, (position - rotation_int) % len(names), name))
+
+    leftover = magnitude - sum(allocation.values())
+    remainders.sort()
+    for _, _, name in remainders[:leftover]:
+        allocation[name] += 1
+
+    if sign < 0:
+        return {name: -value for name, value in allocation.items()}
     return allocation
 
 

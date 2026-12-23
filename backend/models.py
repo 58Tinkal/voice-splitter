@@ -135,6 +135,9 @@ class Expense(Base):
     )
     merchant: Mapped[str | None] = mapped_column(String(200), nullable=True)
     total_paise: Mapped[int] = mapped_column(Paise, nullable=False)
+    tax_paise: Mapped[int] = mapped_column(Paise, nullable=False, default=0)
+    fee_paise: Mapped[int] = mapped_column(Paise, nullable=False, default=0)
+    discount_paise: Mapped[int] = mapped_column(Paise, nullable=False, default=0)
     payer_member_id: Mapped[str] = mapped_column(
         ForeignKey("members.id"), nullable=False, index=True
     )
