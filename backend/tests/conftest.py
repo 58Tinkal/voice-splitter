@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import rate_limit
 from backend.config import Settings
 
 # Importing backend.main creates the module-level app from env/.env.backend.
@@ -41,6 +42,7 @@ TEST_PASSWORD = "correct-horse-battery-staple-42"
 
 @pytest.fixture
 def app(tmp_path: Path):
+    rate_limit.reset()
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'voice_splitter_test.db'}",
         extractor_mode="mock",

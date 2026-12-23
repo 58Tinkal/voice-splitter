@@ -45,6 +45,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import math
+import time
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
@@ -59,6 +62,7 @@ from starlette.datastructures import UploadFile
 
 from backend import auth
 from backend import expense_service as service
+from backend import rate_limit
 from backend.config import Settings
 from backend.database import init_db, make_engine, make_session_factory
 from backend.models import User
@@ -83,6 +87,7 @@ from backend.schemas import (
 from backend.voice import (
     ExpenseExtractor,
     ExtractionError,
+    FallbackExpenseExtractor,
     Transcriber,
     UnsupportedTranscriptError,
     VoiceConfigurationError,
@@ -91,8 +96,15 @@ from backend.voice import (
     build_transcriber,
 )
 
-MAX_AUDIO_BYTES = 25 * 1024 * 1024  # Whisper API upload limit
+MAX_AUDIO_BYTES = 2 * 1024 * 1024  # 2 MB: about 30 s of compressed speech audio
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+
+LOGIN_LIMIT = rate_limit.Limit(limit=10, window_seconds=60)
+VOICE_LIMIT = rate_limit.Limit(limit=20, window_seconds=60)
+TRANSCRIBE_LIMIT = rate_limit.Limit(limit=20, window_seconds=60)
+CLARIFY_LIMIT = rate_limit.Limit(limit=20, window_seconds=60)
+
+voice_logger = logging.getLogger("voice_splitter.voice")
 
 
 def _get_session(request: Request):
@@ -145,6 +157,48 @@ def _user_out(user: User) -> dict[str, str]:
         "name": auth.user_display_name(user),
         "created_at": user.created_at.isoformat(),
     }
+
+
+def _rate_limit_identity(request: Request, user: User | None = None) -> str:
+    if user is not None:
+        return f"user:{user.id}"
+    host = request.client.host if request.client else "unknown"
+    return f"ip:{host}"
+
+
+def _enforce_rate_limit(
+    request: Request,
+    bucket: str,
+    limit: rate_limit.Limit,
+    user: User | None = None,
+) -> None:
+    wait = rate_limit.retry_after(
+        f"{bucket}:{_rate_limit_identity(request, user)}", limit
+    )
+    if wait is None:
+        return
+    retry = max(1, math.ceil(wait))
+    raise HTTPException(
+        status_code=429,
+        detail=f"Too many requests. Try again in {retry} seconds.",
+        headers={"Retry-After": str(retry)},
+    )
+
+
+def _log_voice_request(
+    *,
+    whisper_ms: int | None,
+    llm_ms: int,
+    fallback_used: bool,
+    clarification_triggered: bool,
+) -> None:
+    voice_logger.info(
+        "voice_request whisper_ms=%s llm_ms=%s fallback_used=%s clarification_triggered=%s",
+        whisper_ms,
+        llm_ms,
+        fallback_used,
+        clarification_triggered,
+    )
 
 
 async def _parse_voice_request(
@@ -296,6 +350,7 @@ def create_app(
         response: Response,
         session: Session = Depends(_get_session),
     ) -> dict[str, str]:
+        _enforce_rate_limit(request, "auth-login", LOGIN_LIMIT)
         user = auth.authenticate_user(
             session, email=payload.email, password=payload.password
         )
@@ -457,11 +512,12 @@ def create_app(
                 raise HTTPException(status_code=422, detail="audio file must not be empty")
             if len(audio_bytes) > MAX_AUDIO_BYTES:
                 raise HTTPException(
-                    status_code=413, detail="audio file exceeds the 25 MB transcription limit"
+                    status_code=413, detail="audio file exceeds the 2 MB transcription limit"
                 )
 
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
+        _enforce_rate_limit(request, "voice-extract", VOICE_LIMIT, current_user)
 
         if audio_bytes is not None:
             request_hash = service.compute_request_hash(
@@ -490,6 +546,7 @@ def create_app(
         # Release the read transaction before any slow transcription/LLM I/O.
         session.commit()
         if audio_bytes is not None:
+            whisper_started = time.perf_counter()
             transcribed = await run_in_threadpool(
                 partial(
                     request.app.state.transcriber.transcribe,
@@ -499,9 +556,12 @@ def create_app(
                     prompt=service.build_whisper_prompt(member_names),
                 )
             )
+            whisper_ms: int | None = int((time.perf_counter() - whisper_started) * 1000)
             transcript = (transcribed or "").strip()
             if not transcript:
                 raise HTTPException(status_code=422, detail="transcription returned empty text")
+        else:
+            whisper_ms = None
         assert transcript is not None
 
         extractor = request.app.state.extractor
@@ -520,6 +580,8 @@ def create_app(
             last_parsed = extracted
             return service.prepare_expense(group, extracted)
 
+        llm_started = time.perf_counter()
+        clarification_triggered = False
         try:
             try:
                 prepared = await _extract_and_prepare()
@@ -528,6 +590,7 @@ def create_app(
                 # validation (unknown member, total mismatch, ...) and retry once.
                 prepared = await _extract_and_prepare(str(first_error))
         except (service.ExpenseValidationError, UnsupportedTranscriptError) as exc:
+            clarification_triggered = True
             # Return the transcript and ready-made resolutions so the client can
             # prefill the text tab or pop a clarification question.
             return JSONResponse(
@@ -548,6 +611,13 @@ def create_app(
                         else None
                     ),
                 },
+            )
+        finally:
+            _log_voice_request(
+                whisper_ms=whisper_ms,
+                llm_ms=int((time.perf_counter() - llm_started) * 1000),
+                fallback_used=isinstance(extractor, FallbackExpenseExtractor),
+                clarification_triggered=clarification_triggered,
             )
 
         try:
@@ -599,11 +669,12 @@ def create_app(
         if len(audio_bytes) > MAX_AUDIO_BYTES:
             raise HTTPException(
                 status_code=413,
-                detail="audio file exceeds the 25 MB transcription limit",
+                detail="audio file exceeds the 2 MB transcription limit",
             )
 
         group = service.get_group(session, group_id.strip())
         service.assert_group_access(session, group, user_id=current_user.id)
+        _enforce_rate_limit(request, "voice-transcribe", TRANSCRIBE_LIMIT, current_user)
         member_names = [member.name for member in group.members]
         session.commit()
         transcribed = await run_in_threadpool(
@@ -713,6 +784,7 @@ def create_app(
     ) -> JSONResponse:
         group = service.get_group(session, group_id)
         service.assert_group_access(session, group, user_id=current_user.id)
+        _enforce_rate_limit(request, "voice-clarify", CLARIFY_LIMIT, current_user)
         member_names = [member.name for member in group.members]
 
         try:

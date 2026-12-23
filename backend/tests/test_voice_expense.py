@@ -332,6 +332,30 @@ class _FakeTranscriber:
         return self.transcript
 
 
+def test_voice_request_logs_latency_fields(client: TestClient, caplog):
+    import logging
+
+    group_id = create_trip_group(client)["id"]
+    with caplog.at_level(logging.INFO, logger="voice_splitter.voice"):
+        response = post_transcript(
+            client, group_id, HINGLISH_BILL_TRANSCRIPT, "latency-log-key"
+        )
+    assert response.status_code == 201, response.text
+
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "voice_splitter.voice"
+    ]
+    assert messages
+    message = messages[-1]
+    assert "voice_request" in message
+    assert "whisper_ms=None" in message
+    assert "llm_ms=" in message
+    assert "fallback_used=True" in message
+    assert "clarification_triggered=False" in message
+
+
 def test_audio_upload_is_transcribed_once_and_replayed_idempotently(tmp_path: Path):
     fake_transcriber = _FakeTranscriber(HINGLISH_BILL_TRANSCRIPT)
     app = create_app(
