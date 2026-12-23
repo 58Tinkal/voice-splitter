@@ -188,6 +188,28 @@ class ParsedExpense(BaseModel):
         return self
 
 
+class ClarificationOption(BaseModel):
+    """One ready-made answer to a clarification question.
+
+    ``patch`` is a complete corrected ``ParsedExpense`` computed by the backend,
+    so the client never calculates money amounts itself.
+    """
+
+    id: str
+    label: str
+    patch: ParsedExpense
+
+
+class Clarification(BaseModel):
+    code: str
+    question: str
+    options: list[ClarificationOption]
+
+
+class TranscriptionOut(BaseModel):
+    transcript: str
+
+
 # ---------------------------------------------------------------------------
 # API request schemas
 # ---------------------------------------------------------------------------
@@ -335,6 +357,41 @@ class PaymentCreate(BaseModel):
         if value not in {"upi", "external"}:
             raise ValueError("method must be 'upi' or 'external'")
         return value
+
+
+class ExpenseConfirm(BaseModel):
+    """Save a server-generated clarification patch as a new expense."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transcript: StrictStr = Field(min_length=1, max_length=4000)
+    parsed: ParsedExpense
+
+    @field_validator("transcript")
+    @classmethod
+    def _clean_transcript(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("transcript must not be empty")
+        return cleaned
+
+
+class ClarifyRequest(BaseModel):
+    """A free-form (typed or spoken) answer to a clarification question."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transcript: StrictStr = Field(min_length=1, max_length=4000)
+    parsed: ParsedExpense
+    answer: StrictStr = Field(min_length=1, max_length=1000)
+
+    @field_validator("transcript", "answer")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("value must not be empty")
+        return cleaned
 
 
 # ---------------------------------------------------------------------------

@@ -32,7 +32,7 @@ from backend.models import (
     SettlementPayment,
     User,
 )
-from backend.schemas import GroupCreate, ParsedExpense
+from backend.schemas import GroupCreate, ParsedExpense, ParsedItem
 from backend.splitter import Item as SplitterItem
 from backend.splitter import simplify_debts, split_bill
 
@@ -497,6 +497,216 @@ def _dedupe_members(members: Sequence[Member]) -> list[Member]:
             seen.add(member.id)
             result.append(member)
     return result
+
+
+def build_clarifications(
+    group: Group, parsed: ParsedExpense
+) -> list[dict[str, Any]]:
+    """Ready-made resolutions for the common validation failures.
+
+    Every option carries a complete corrected ``ParsedExpense`` computed here,
+    so the client only displays labels and never calculates money amounts.
+    """
+    members = list(group.members)
+    members_by_key = {member.name_key: member for member in members}
+    member_names = [member.name for member in members]
+
+    clarifications: list[dict[str, Any]] = []
+
+    items_sum = sum(item.amount_paise for item in parsed.items)
+    if parsed.items and parsed.total_paise is not None and parsed.total_paise != items_sum:
+        options: list[dict[str, Any]] = []
+        if parsed.total_paise > items_sum:
+            remaining = parsed.total_paise - items_sum
+            options.append(
+                {
+                    "id": "add_remaining_item",
+                    "label": (
+                        f"Keep ₹{format_paise_as_rupees(parsed.total_paise)} total and add a "
+                        f"₹{format_paise_as_rupees(remaining)} remaining item"
+                    ),
+                    "patch": parsed.model_copy(
+                        update={
+                            "items": [
+                                *parsed.items,
+                                ParsedItem(name="remaining", amount_paise=remaining),
+                            ]
+                        }
+                    ),
+                }
+            )
+        options.append(
+            {
+                "id": "use_items_total",
+                "label": f"Use the items' total of ₹{format_paise_as_rupees(items_sum)}",
+                "patch": parsed.model_copy(update={"total_paise": None}),
+            }
+        )
+        clarifications.append(
+            {
+                "code": "total_mismatch",
+                "question": (
+                    f"You said the total is ₹{format_paise_as_rupees(parsed.total_paise)} "
+                    f"but the items add up to ₹{format_paise_as_rupees(items_sum)}. "
+                    "Which is correct?"
+                ),
+                "options": options,
+            }
+        )
+
+    participant_keys = {name_key(name) for name in parsed.participants}
+    for index, item in enumerate(parsed.items):
+        missing = [
+            name for name in item.excluded if name_key(name) not in participant_keys
+        ]
+        if not missing:
+            continue
+        missing_keys = {name_key(name) for name in missing}
+        names = ", ".join(missing)
+        clarifications.append(
+            {
+                "code": f"item_exclusion_not_participant:{index}",
+                "question": (
+                    f"{names} is excluded from {item.name} but isn't sharing the bill. "
+                    "Should they share the rest of the bill?"
+                ),
+                "options": [
+                    {
+                        "id": "include_member",
+                        "label": f"Yes, include {names} in the bill",
+                        "patch": parsed.model_copy(
+                            update={
+                                "participants": [*parsed.participants, *missing]
+                            }
+                        ),
+                    },
+                    {
+                        "id": "drop_exclusion",
+                        "label": f"No, remove the {item.name} exclusion",
+                        "patch": parsed.model_copy(
+                            update={
+                                "items": [
+                                    other.model_copy(
+                                        update={
+                                            "excluded": [
+                                                name
+                                                for name in other.excluded
+                                                if name_key(name) not in missing_keys
+                                            ]
+                                        }
+                                    )
+                                    if position == index
+                                    else other
+                                    for position, other in enumerate(parsed.items)
+                                ]
+                            }
+                        ),
+                    },
+                ],
+            }
+        )
+        break
+
+    bill_missing = [
+        name for name in parsed.exclusions if name_key(name) not in participant_keys
+    ]
+    if bill_missing:
+        bill_keys = {name_key(name) for name in bill_missing}
+        names = ", ".join(bill_missing)
+        clarifications.append(
+            {
+                "code": "bill_exclusion_not_participant",
+                "question": (
+                    f"{names} is excluded from the whole bill but isn't sharing it. "
+                    "Should they share the bill?"
+                ),
+                "options": [
+                    {
+                        "id": "include_member",
+                        "label": f"Yes, include {names} in the bill",
+                        "patch": parsed.model_copy(
+                            update={
+                                "participants": [*parsed.participants, *bill_missing]
+                            }
+                        ),
+                    },
+                    {
+                        "id": "drop_exclusion",
+                        "label": "No, remove the bill exclusion",
+                        "patch": parsed.model_copy(
+                            update={
+                                "exclusions": [
+                                    name
+                                    for name in parsed.exclusions
+                                    if name_key(name) not in bill_keys
+                                ]
+                            }
+                        ),
+                    },
+                ],
+            }
+        )
+
+    def replacement(name: str) -> str | None:
+        if name_key(name) in members_by_key:
+            return None
+        matches = get_close_matches(
+            normalize_name(name), member_names, n=1, cutoff=0.6
+        )
+        return matches[0] if matches else None
+
+    payer_match = replacement(parsed.payer_name)
+    if payer_match:
+        clarifications.append(
+            {
+                "code": "unknown_payer",
+                "question": (
+                    f"I couldn't find {parsed.payer_name!r}. Did you mean {payer_match}?"
+                ),
+                "options": [
+                    {
+                        "id": "replace_payer",
+                        "label": f"Use {payer_match} as the payer",
+                        "patch": parsed.model_copy(
+                            update={"payer_name": payer_match}
+                        ),
+                    }
+                ],
+            }
+        )
+
+    participant_replacements = {
+        name: replacement(name)
+        for name in parsed.participants
+        if replacement(name) is not None
+    }
+    if participant_replacements:
+        unknown = ", ".join(participant_replacements)
+        suggested = ", ".join(
+            match for match in participant_replacements.values() if match
+        )
+        clarifications.append(
+            {
+                "code": "unknown_participant",
+                "question": f"I couldn't find {unknown}. Did you mean {suggested}?",
+                "options": [
+                    {
+                        "id": "replace_participants",
+                        "label": f"Use {suggested}",
+                        "patch": parsed.model_copy(
+                            update={
+                                "participants": [
+                                    participant_replacements.get(name) or name
+                                    for name in parsed.participants
+                                ]
+                            }
+                        ),
+                    }
+                ],
+            }
+        )
+
+    return clarifications
 
 
 # ---------------------------------------------------------------------------

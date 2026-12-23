@@ -33,6 +33,12 @@ Endpoints
   payment (UPI or external) and re-simplify the remaining transfers.
 * ``DELETE /api/groups/{group_id}/payments/{payment_id}`` – owner/recorder-only
   undo for a completed settlement payment.
+* ``POST /api/transcribe`` – audio-only transcription so clarification answers
+  can be spoken from any screen.
+* ``POST /api/groups/{group_id}/expenses`` – save a server-generated
+  clarification patch as a new expense (idempotent).
+* ``POST /api/groups/{group_id}/clarify`` – re-interpret the bill with a
+  free-form (typed or spoken) answer to a clarification question.
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ from functools import partial
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -59,13 +66,17 @@ from backend.schemas import (
     AuditLogOut,
     AuthLogin,
     AuthSignup,
+    ClarifyRequest,
+    ExpenseConfirm,
     ExpenseUpdate,
     GroupCreate,
     GroupOut,
     GroupStateResponse,
     MemberUpdate,
+    ParsedExpense,
     PaymentCreate,
     SuggestionOut,
+    TranscriptionOut,
     UserOut,
     VoiceExpenseResponse,
 )
@@ -494,8 +505,10 @@ def create_app(
         assert transcript is not None
 
         extractor = request.app.state.extractor
+        last_parsed: ParsedExpense | None = None
 
         async def _extract_and_prepare(feedback: str | None = None):
+            nonlocal last_parsed
             extracted = await run_in_threadpool(
                 partial(
                     extractor.extract,
@@ -504,6 +517,7 @@ def create_app(
                     feedback=feedback,
                 )
             )
+            last_parsed = extracted
             return service.prepare_expense(group, extracted)
 
         try:
@@ -514,11 +528,21 @@ def create_app(
                 # validation (unknown member, total mismatch, ...) and retry once.
                 prepared = await _extract_and_prepare(str(first_error))
         except (service.ExpenseValidationError, UnsupportedTranscriptError) as exc:
-            # Return the transcript so the client can prefill the text tab and
-            # the user can fix one word instead of re-recording.
+            # Return the transcript and ready-made resolutions so the client can
+            # prefill the text tab or pop a clarification question.
             return JSONResponse(
                 status_code=422,
-                content={"detail": str(exc), "transcript": transcript},
+                content={
+                    "detail": str(exc),
+                    "transcript": transcript,
+                    "clarifications": (
+                        jsonable_encoder(
+                            service.build_clarifications(group, last_parsed)
+                        )
+                        if last_parsed is not None
+                        else []
+                    ),
+                },
             )
 
         try:
@@ -547,6 +571,181 @@ def create_app(
 
         headers = {"Idempotency-Replayed": "true"} if replayed else {}
         return JSONResponse(content=body, status_code=201, headers=headers)
+
+    @app.post("/api/transcribe", response_model=TranscriptionOut)
+    async def transcribe_answer(
+        request: Request,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> dict:
+        group_id, transcript, audio_bytes, audio_filename, audio_content_type = (
+            await _parse_voice_request(request)
+        )
+        if group_id is None or not group_id.strip():
+            raise HTTPException(status_code=422, detail="group_id is required")
+        if transcript not in (None, ""):
+            raise HTTPException(
+                status_code=422, detail="send audio only, without transcript text"
+            )
+        if audio_bytes is None:
+            raise HTTPException(status_code=422, detail="audio file is required")
+        if len(audio_bytes) == 0:
+            raise HTTPException(status_code=422, detail="audio file must not be empty")
+        if len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="audio file exceeds the 25 MB transcription limit",
+            )
+
+        group = service.get_group(session, group_id.strip())
+        service.assert_group_access(session, group, user_id=current_user.id)
+        member_names = [member.name for member in group.members]
+        session.commit()
+        transcribed = await run_in_threadpool(
+            partial(
+                request.app.state.transcriber.transcribe,
+                audio_bytes,
+                audio_filename or "audio.webm",
+                audio_content_type,
+                prompt=service.build_whisper_prompt(member_names),
+            )
+        )
+        text = (transcribed or "").strip()
+        if not text:
+            raise HTTPException(
+                status_code=422, detail="transcription returned empty text"
+            )
+        return {"transcript": text}
+
+    @app.post(
+        "/api/groups/{group_id}/expenses",
+        response_model=VoiceExpenseResponse,
+        status_code=201,
+    )
+    async def confirm_expense(
+        group_id: str,
+        payload: ExpenseConfirm,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> JSONResponse:
+        key = (idempotency_key or "").strip()
+        if not key:
+            raise HTTPException(
+                status_code=400, detail="Idempotency-Key header is required"
+            )
+        if len(key) > 200:
+            raise HTTPException(status_code=400, detail="Idempotency-Key is too long")
+
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+
+        request_hash = service.compute_request_hash(
+            group_id,
+            transcript=payload.parsed.model_dump_json(),
+            user_id=current_user.id,
+        )
+        replay = service.find_idempotency_replay(
+            session, key=key, request_hash=request_hash
+        )
+        if replay is not None:
+            stored_body, stored_status = replay
+            return JSONResponse(
+                content=stored_body,
+                status_code=stored_status,
+                headers={"Idempotency-Replayed": "true"},
+            )
+
+        try:
+            prepared = service.prepare_expense(group, payload.parsed)
+        except service.ExpenseValidationError as exc:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": str(exc),
+                    "transcript": payload.transcript,
+                    "clarifications": jsonable_encoder(
+                        service.build_clarifications(group, payload.parsed)
+                    ),
+                },
+            )
+
+        try:
+            expense = service.persist_expense(
+                session,
+                prepared,
+                transcript=payload.transcript,
+                source="text",
+                created_by_user_id=current_user.id,
+            )
+            response_body = service.build_voice_expense_response(
+                session, group, prepared, expense
+            )
+            body, replayed = service.commit_with_idempotency(
+                session,
+                key=key,
+                group_id=group.id,
+                request_hash=request_hash,
+                response=response_body,
+                expense_id=expense.id,
+                status_code=201,
+            )
+        except Exception:
+            session.rollback()
+            raise
+
+        headers = {"Idempotency-Replayed": "true"} if replayed else {}
+        return JSONResponse(content=body, status_code=201, headers=headers)
+
+    @app.post("/api/groups/{group_id}/clarify")
+    async def clarify_expense(
+        group_id: str,
+        payload: ClarifyRequest,
+        request: Request,
+        session: Session = Depends(_get_session),
+        current_user: User = Depends(_get_current_user),
+    ) -> JSONResponse:
+        group = service.get_group(session, group_id)
+        service.assert_group_access(session, group, user_id=current_user.id)
+        member_names = [member.name for member in group.members]
+
+        try:
+            service.prepare_expense(group, payload.parsed)
+            previous_error = "the parsed bill was already valid"
+        except service.ExpenseValidationError as exc:
+            previous_error = str(exc)
+        session.commit()
+
+        feedback = (
+            f"A previous extraction failed validation with: {previous_error}\n"
+            f"The user answered a clarification question: {payload.answer}\n"
+            "Re-extract the whole bill using that answer."
+        )
+        resolved = await run_in_threadpool(
+            partial(
+                request.app.state.extractor.extract,
+                payload.transcript,
+                member_names=member_names,
+                feedback=feedback,
+            )
+        )
+
+        try:
+            service.prepare_expense(group, resolved)
+        except service.ExpenseValidationError as exc:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": str(exc),
+                    "transcript": payload.transcript,
+                    "clarifications": jsonable_encoder(
+                        service.build_clarifications(group, resolved)
+                    ),
+                },
+            )
+        return JSONResponse(
+            content={"resolved": resolved.model_dump()}, status_code=200
+        )
 
     @app.patch(
         "/api/groups/{group_id}/expenses/{expense_id}",
