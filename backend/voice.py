@@ -56,7 +56,11 @@ class Transcriber(Protocol):
 
 class ExpenseExtractor(Protocol):
     def extract(
-        self, transcript: str, *, member_names: Sequence[str]
+        self,
+        transcript: str,
+        *,
+        member_names: Sequence[str],
+        feedback: str | None = None,
     ) -> ParsedExpense: ...
 
 
@@ -206,19 +210,27 @@ class LlmExpenseExtractor:
         return self._client
 
     def extract(
-        self, transcript: str, *, member_names: Sequence[str]
+        self,
+        transcript: str,
+        *,
+        member_names: Sequence[str],
+        feedback: str | None = None,
     ) -> ParsedExpense:
         client = self._get_client()
         if not self.model:
             raise VoiceConfigurationError("No extractor model configured")
 
         members = ", ".join(member_names)
+        user_content = f"Group members: [{members}]\nTranscript: {transcript}"
+        if feedback:
+            user_content += (
+                "\n\nA previous extraction of this transcript failed validation "
+                f"with: {feedback}\nRe-extract the bill and fix that problem. "
+                "Copy only explicitly spoken amounts; never compute totals."
+            )
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": f"Group members: [{members}]\nTranscript: {transcript}",
-            },
+            {"role": "user", "content": user_content},
         ]
 
         try:
@@ -360,7 +372,13 @@ class FallbackExpenseExtractor:
     guessing.
     """
 
-    def extract(self, transcript: str, *, member_names: Sequence[str]) -> ParsedExpense:
+    def extract(
+        self,
+        transcript: str,
+        *,
+        member_names: Sequence[str],
+        feedback: str | None = None,
+    ) -> ParsedExpense:
         if not isinstance(transcript, str) or not transcript.strip():
             raise UnsupportedTranscriptError("transcript must not be empty")
 

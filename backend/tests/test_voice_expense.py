@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from backend.schemas import VoiceExpenseResponse
+from backend.schemas import ParsedExpense, VoiceExpenseResponse
 from backend.tests.conftest import (
     HINGLISH_BILL_TRANSCRIPT,
     TEST_EMAIL,
@@ -459,6 +459,53 @@ def test_audio_without_groq_key_returns_503_and_other_errors_are_validated(
     # None of the rejected requests created an expense.
     state = client.get(f"/api/groups/{group_id}").json()
     assert state["expenses"] == []
+
+
+def test_validation_failure_is_repaired_once_with_feedback(tmp_path: Path):
+    invalid = ParsedExpense(
+        payer_name="Rahul",
+        participants=["Rahul", "Rahu"],
+        total_paise=1_000,
+    )
+    valid = ParsedExpense(
+        payer_name="Rahul",
+        participants=["Rahul", "Priya"],
+        total_paise=1_000,
+    )
+
+    class _ScriptedExtractor:
+        def __init__(self) -> None:
+            self.results = [invalid, valid]
+            self.calls: list[dict] = []
+
+        def extract(self, transcript, *, member_names, feedback=None):
+            self.calls.append({"transcript": transcript, "feedback": feedback})
+            return self.results[len(self.calls) - 1]
+
+    extractor = _ScriptedExtractor()
+    app = create_app(
+        Settings(
+            database_url=f"sqlite:///{tmp_path / 'repair_test.db'}",
+            extractor_mode="mock",
+        ),
+        extractor=extractor,
+    )
+
+    with TestClient(app) as client:
+        signup = client.post(
+            "/api/auth/signup",
+            json={"email": TEST_EMAIL, "password": TEST_PASSWORD},
+        )
+        assert signup.status_code == 201, signup.text
+        group_id = create_trip_group(client)["id"]
+        response = post_transcript(client, group_id, "Rahul paid 10.", "repair-key-1")
+        assert response.status_code == 201, response.text
+        assert response.json()["expense"]["total_paise"] == 1_000
+
+    assert len(extractor.calls) == 2
+    assert extractor.calls[0]["feedback"] is None
+    assert "unknown member 'Rahu'" in extractor.calls[1]["feedback"]
+    assert "Did you mean: Rahul" in extractor.calls[1]["feedback"]
 
 
 def test_group_creation_validation(client: TestClient):

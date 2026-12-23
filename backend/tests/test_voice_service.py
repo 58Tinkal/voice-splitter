@@ -260,6 +260,31 @@ def test_llm_extractor_uses_structured_output_and_forbids_llm_arithmetic():
     assert completions.create_kwargs is None
 
 
+def test_llm_extractor_includes_validation_feedback_when_repairing():
+    expected = ParsedExpense(
+        payer_name="Rahul", total_paise=10_000, participants=["Rahul"]
+    )
+    completions = _FakeCompletions(parsed=expected)
+    extractor = LlmExpenseExtractor(
+        api_key="test-key",
+        base_url="https://example.invalid/v1",
+        model="gemini-2.5-flash",
+        client=_FakeOpenAIClient(completions),
+    )
+
+    result = extractor.extract(
+        "Rahul paid 100.",
+        member_names=["Rahul", "Priya"],
+        feedback="unknown member 'Prya' in participants. Did you mean: Priya?",
+    )
+
+    assert result == expected
+    user_message = completions.parse_kwargs["messages"][1]["content"]
+    assert "unknown member 'Prya'" in user_message
+    assert "Re-extract the bill" in user_message
+    assert "never compute totals" in user_message
+
+
 def test_llm_extractor_falls_back_to_json_object_mode_for_compatible_providers():
     expected = ParsedExpense(
         payer_name="Rahul",

@@ -493,14 +493,25 @@ def create_app(
                 raise HTTPException(status_code=422, detail="transcription returned empty text")
         assert transcript is not None
 
-        parsed = await run_in_threadpool(
-            partial(
-                request.app.state.extractor.extract,
-                transcript,
-                member_names=member_names,
+        extractor = request.app.state.extractor
+
+        async def _extract_and_prepare(feedback: str | None = None):
+            extracted = await run_in_threadpool(
+                partial(
+                    extractor.extract,
+                    transcript,
+                    member_names=member_names,
+                    feedback=feedback,
+                )
             )
-        )
-        prepared = service.prepare_expense(group, parsed)
+            return service.prepare_expense(group, extracted)
+
+        try:
+            prepared = await _extract_and_prepare()
+        except service.ExpenseValidationError as first_error:
+            # One self-repair attempt: tell the extractor exactly what failed
+            # validation (unknown member, total mismatch, ...) and retry once.
+            prepared = await _extract_and_prepare(str(first_error))
 
         try:
             expense = service.persist_expense(
