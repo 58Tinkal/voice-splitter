@@ -17,11 +17,14 @@ export type FetchLike = typeof fetch;
 
 export class ApiError extends Error {
   readonly status: number;
+  /** Transcript returned with a failed voice submission, if the server sent one. */
+  readonly transcript?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, transcript?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.transcript = transcript;
   }
 }
 
@@ -115,6 +118,9 @@ export async function requestJson<T>(
     throw new ApiError(
       detailFromPayload(payload, `Request failed with status ${response.status}`),
       response.status,
+      payload && typeof payload === "object" && typeof (payload as Record<string, unknown>).transcript === "string"
+        ? ((payload as Record<string, unknown>).transcript as string)
+        : undefined,
     );
   }
 

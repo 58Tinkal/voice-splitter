@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getErrorMessage } from "../api/client";
+import { ApiError, getErrorMessage } from "../api/client";
 import {
   createVoiceAttempt,
   isRetryableVoiceError,
@@ -19,6 +19,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
   const [sending, setSending] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<VoiceAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorTranscript, setErrorTranscript] = useState<string | null>(null);
   const inFlightRef = useRef(false);
   const groupIdRef = useRef(groupId);
   const onSuccessRef = useRef(onSuccess);
@@ -32,6 +33,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     if (!inFlightRef.current) {
       setPendingAttempt(null);
       setError(null);
+      setErrorTranscript(null);
     }
   }, [groupId]);
 
@@ -42,6 +44,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     inFlightRef.current = true;
     setSending(true);
     setError(null);
+    setErrorTranscript(null);
     try {
       const submission = await submitVoiceAttempt(attempt);
       if (groupIdRef.current === attempt.groupId) {
@@ -59,6 +62,7 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
         } else {
           setPendingAttempt(null);
           setError(getErrorMessage(caught));
+          setErrorTranscript(caught instanceof ApiError ? caught.transcript ?? null : null);
         }
       }
     } finally {
@@ -92,9 +96,22 @@ export function useVoiceSubmission({ groupId, onSuccess }: UseVoiceSubmissionOpt
     }
     setPendingAttempt(null);
     setError(null);
+    setErrorTranscript(null);
   }, []);
 
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback(() => {
+    setError(null);
+    setErrorTranscript(null);
+  }, []);
 
-  return { sending, pendingAttempt, error, submit, retry, discard, clearError };
+  return {
+    sending,
+    pendingAttempt,
+    error,
+    errorTranscript,
+    submit,
+    retry,
+    discard,
+    clearError,
+  };
 }

@@ -507,11 +507,19 @@ def create_app(
             return service.prepare_expense(group, extracted)
 
         try:
-            prepared = await _extract_and_prepare()
-        except service.ExpenseValidationError as first_error:
-            # One self-repair attempt: tell the extractor exactly what failed
-            # validation (unknown member, total mismatch, ...) and retry once.
-            prepared = await _extract_and_prepare(str(first_error))
+            try:
+                prepared = await _extract_and_prepare()
+            except service.ExpenseValidationError as first_error:
+                # One self-repair attempt: tell the extractor exactly what failed
+                # validation (unknown member, total mismatch, ...) and retry once.
+                prepared = await _extract_and_prepare(str(first_error))
+        except (service.ExpenseValidationError, UnsupportedTranscriptError) as exc:
+            # Return the transcript so the client can prefill the text tab and
+            # the user can fix one word instead of re-recording.
+            return JSONResponse(
+                status_code=422,
+                content={"detail": str(exc), "transcript": transcript},
+            )
 
         try:
             expense = service.persist_expense(

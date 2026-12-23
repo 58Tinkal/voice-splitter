@@ -92,13 +92,23 @@ export function VoicePanel({ group, onExpenseCreated }: VoicePanelProps) {
     },
   });
 
-  const { sending, pendingAttempt, error, submit, retry, discard, clearError } = submission;
+  const { sending, pendingAttempt, error, errorTranscript, submit, retry, discard, clearError } =
+    submission;
   const busy = sending || pendingAttempt !== null;
 
   useEffect(() => {
     setTranscript("");
     setLocalError(null);
   }, [group.id]);
+
+  useEffect(() => {
+    if (errorTranscript) {
+      // The backend returned the transcript with the validation error so the
+      // user can fix one word instead of re-recording.
+      setTab("text");
+      setTranscript(errorTranscript);
+    }
+  }, [errorTranscript]);
 
   const recorder = useRecorder({
     disabled: busy,

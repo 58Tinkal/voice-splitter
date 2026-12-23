@@ -508,6 +508,41 @@ def test_validation_failure_is_repaired_once_with_feedback(tmp_path: Path):
     assert "Did you mean: Rahul" in extractor.calls[1]["feedback"]
 
 
+def test_failed_validation_returns_transcript_for_correction(tmp_path: Path):
+    invalid = ParsedExpense(
+        payer_name="Rahul",
+        participants=["Rahul", "Rahu"],
+        total_paise=1_000,
+    )
+
+    class _AlwaysInvalidExtractor:
+        def extract(self, transcript, *, member_names, feedback=None):
+            return invalid
+
+    app = create_app(
+        Settings(
+            database_url=f"sqlite:///{tmp_path / 'invalid_test.db'}",
+            extractor_mode="mock",
+        ),
+        extractor=_AlwaysInvalidExtractor(),
+    )
+
+    with TestClient(app) as client:
+        signup = client.post(
+            "/api/auth/signup",
+            json={"email": TEST_EMAIL, "password": TEST_PASSWORD},
+        )
+        assert signup.status_code == 201, signup.text
+        group_id = create_trip_group(client)["id"]
+        response = post_transcript(
+            client, group_id, "Rahul paid 10. Rahu bhi share karega.", "invalid-key-1"
+        )
+        assert response.status_code == 422, response.text
+        body = response.json()
+        assert "unknown member 'Rahu'" in body["detail"]
+        assert body["transcript"] == "Rahul paid 10. Rahu bhi share karega."
+
+
 def test_group_creation_validation(client: TestClient):
     duplicate = client.post(
         "/api/groups",

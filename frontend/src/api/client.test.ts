@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GroupState, User, VoiceExpenseResponse } from "../types";
-import { api } from "./client";
+import { api, ApiError, requestJson } from "./client";
 
 const user: User = {
   id: "user-1",
@@ -269,5 +269,22 @@ describe("api client auth and ownership endpoints", () => {
     expect(path).toBe("/api/groups/group-1/members/member-1");
     expect(init.method).toBe("PATCH");
     expect(init.body).toBe(JSON.stringify({ upi_id: null }));
+  });
+
+  it("keeps the transcript from a failed voice submission", async () => {
+    mockFetch(
+      { detail: "unknown member 'Rahu' in participants", transcript: "Rahul paid 10." },
+      422,
+    );
+
+    const failure = requestJson("/api/voice-expense", { method: "POST" });
+
+    await expect(failure).rejects.toMatchObject({
+      name: "ApiError",
+      status: 422,
+      message: "unknown member 'Rahu' in participants",
+      transcript: "Rahul paid 10.",
+    });
+    await expect(failure).rejects.toBeInstanceOf(ApiError);
   });
 });
