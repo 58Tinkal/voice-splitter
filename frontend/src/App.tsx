@@ -11,13 +11,13 @@ import { EditUpiDialog } from "./components/EditUpiDialog";
 import { ExpenseList } from "./components/ExpenseList";
 import { GroupSetup } from "./components/GroupSetup";
 import { MarkPaidDialog } from "./components/MarkPaidDialog";
+import { ProfileMenu } from "./components/ProfileMenu";
 import {
   AlertIcon,
   BrandMark,
   ChevronDownIcon,
   CopyIcon,
   HistoryIcon,
-  LogOutIcon,
   PlusIcon,
   RefreshIcon,
 } from "./components/Icons";
@@ -862,23 +862,15 @@ export default function App() {
                 New group
               </button>
             ) : null}
-            <span
-              className="hidden max-w-[12rem] truncate rounded-2xl border border-ink/10 bg-white/65 px-3 py-2 text-xs font-semibold text-ink/55 lg:inline-block"
-              title={`${currentUser.name} · ${currentUser.email}`}
-            >
-              {currentUser.name}
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              disabled={loggingOut}
-              className="btn-ghost px-2.5 sm:px-3"
-              aria-label="Sign out"
-              title={`Sign out ${currentUser.email}`}
-            >
-              <LogOutIcon className="h-4 w-4" />
-              <span className="hidden sm:inline">Sign out</span>
-            </button>
+            <ProfileMenu
+              user={currentUser}
+              linkedMemberName={
+                group?.members.find((member) => member.user_id === currentUser.id)?.name ??
+                null
+              }
+              onLogout={() => void handleLogout()}
+              loggingOut={loggingOut}
+            />
           </div>
         </div>
       </header>
