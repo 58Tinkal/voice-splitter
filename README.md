@@ -21,6 +21,7 @@ balance across every group, and keep a correction/audit history.
 | Auth | Server-side email/password sessions, scrypt password hashes, HttpOnly cookie |
 | Frontend | React 19, TypeScript, Vite 7, Tailwind CSS 4 |
 | PWA | `vite-plugin-pwa` (installable, offline app shell, auto-update) |
+| Android | Capacitor shell (`android/`) that loads the deployed PWA |
 | Tests | `pytest` (backend), `vitest` (frontend) |
 
 ## How the system runs
@@ -185,6 +186,10 @@ voice-splitter/
 │   │   └── App.tsx          # main app state and routing between views
 │   ├── vite.config.ts       # React, Tailwind, PWA, dev proxy to backend
 │   └── package.json
+├── package.json             # Capacitor CLI + Android platform dependencies
+├── package-lock.json
+├── capacitor.config.json    # Capacitor config; server.url points at the deployed PWA
+├── android/                 # native Android project (Gradle wrapper included)
 ├── env/
 │   ├── .env.backend.example # committed template (no secrets)
 │   └── .env.frontend.example
@@ -192,6 +197,26 @@ voice-splitter/
 ├── pyproject.toml
 └── README.md
 ```
+
+## Android app
+
+The repository contains a Capacitor shell that wraps the hosted PWA in a native Android app:
+
+- Root `package.json`, `package-lock.json`, and `capacitor.config.json` install the Capacitor CLI, core, and Android platform packages.
+- `capacitor.config.json` sets `server.url` to the deployed PWA (`https://voice-splitter-production.up.railway.app`). The backend serves the built frontend on the same origin, so the app loads the live frontend and API from there.
+- `android/` is the generated native Android project (Gradle wrapper included).
+- `android/app/src/main/assets/capacitor.config.json` is committed so the native app knows the remote server URL.
+
+Build the debug APK (requires the Android SDK on `PATH` or an `sdk.dir` in `android/local.properties`):
+
+```bash
+cd android
+./gradlew assembleDebug
+```
+
+The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+To open the project in Android Studio instead: `npx cap open android`.
 
 ## API overview
 

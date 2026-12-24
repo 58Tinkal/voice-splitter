@@ -1,0 +1,7 @@
+{
+  "appId": "com.tinkal.voicesplitter",
+  "appName": "Voice Splitter",
+  "server": {
+    "url": "https://voice-splitter-production.up.railway.app"
+  }
+}
