@@ -1,0 +1,17 @@
+{
+  "name": "voice-splitter",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Capacitor shell for the Voice Splitter PWA",
+  "scripts": {
+    "cap": "cap",
+    "cap:sync": "cap sync",
+    "cap:android": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^9.2.1",
+    "@capacitor/core": "^9.2.1"
+  }
+}

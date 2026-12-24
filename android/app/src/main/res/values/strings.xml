@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Voice Splitter</string>
+    <string name="title_activity_main">Voice Splitter</string>
+    <string name="package_name">com.tinkal.voicesplitter</string>
+    <string name="custom_url_scheme">com.tinkal.voicesplitter</string>
+</resources>
